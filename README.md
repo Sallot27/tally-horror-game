@@ -2,7 +2,7 @@
 
 A short first-person psychological horror & puzzle game. Your sister has been counting days on the walls of a dead apartment block. Find the three numbers the way out remembers.
 
-**Play:** open `index.html` from the GitHub Pages site. Headphones recommended, about 15 minutes. Contains jump scares.
+**Play:** https://sallot27.github.io/tally-horror-game/ — headphones recommended, about 15 minutes. Contains jump scares.
 
 Controls: WASD move · Shift run · C crouch · F flashlight · Q violet bulb (once found) · E interact · mouse look · right-click to put back / step back.
 Slow machine? Add `?quality=low` to the URL (renders at 960×540).

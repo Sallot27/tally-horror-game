@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tally</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Reenie+Beanie&family=Special+Elite&family=Spectral:ital,wght@0,300;1,300&display=swap">
+<style>
+/* VOICE: hushed, clinical dread. IDEA: a dead apartment block at night, seen through one flashlight.
+   PICTURE: the game canvas itself, locked 1920x1080, letterboxed in black.
+   COLOUR and TYPE: black, bone white text at low opacity; Spectral italic for the title, plain sans for prompts.
+   LAYOUT: a fixed 16:9 stage scaled to fit; HUD is a dot, a whisper of a prompt, nothing else. */
+html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#e9e2d3;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:50% 50%;overflow:hidden;background:#000}
+#c{position:absolute;inset:0;width:1920px;height:1080px;display:block;cursor:crosshair}
+#hud{position:absolute;inset:0;pointer-events:none}
+#dot{position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:#e9e2d3;opacity:.28;transition:transform .2s,opacity .2s}
+#dot.on{opacity:.6;transform:scale(1.5)}
+#prompt{position:absolute;left:0;right:0;top:calc(50% + 34px);text-align:center;font-size:30px;letter-spacing:.02em;opacity:0;transition:opacity .25s}
+#prompt.on{opacity:.62}
+#prompt b{display:inline-block;min-width:40px;padding:2px 8px;margin-right:14px;border:1.5px solid rgba(233,226,211,.6);border-radius:6px;font-weight:600;font-size:24px}
+#inv{position:absolute;left:64px;bottom:58px;font:italic 300 34px Spectral,Georgia,serif;opacity:0;transition:opacity .8s}
+#inv.on{opacity:.55}
+#hint{position:absolute;left:0;right:0;bottom:64px;text-align:center;font-size:26px;opacity:0;transition:opacity .6s}
+#hint.on{opacity:.42}
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:radial-gradient(ellipse at 50% 45%,#16140f 0%,#050505 60%,#000 100%)}
+.screen[hidden]{display:none}
+h1{font:italic 300 220px/1 Spectral,Georgia,serif;margin:0 0 10px;color:#e9e2d3;text-shadow:0 0 60px rgba(255,220,170,.08)}
+.sub{font:italic 300 40px Spectral,Georgia,serif;opacity:.6;margin:0 0 70px}
+#load{font-size:28px;opacity:.5}
+button{font:inherit;font-size:32px;color:#e9e2d3;background:transparent;border:1.5px solid rgba(233,226,211,.5);padding:16px 64px;border-radius:4px;cursor:pointer;transition:background .2s,border-color .2s}
+button:hover,button:focus-visible{background:rgba(233,226,211,.08);border-color:#e9e2d3;outline:none}
+.controls{margin-top:70px;font-size:26px;opacity:.45;line-height:1.9}
+.controls kbd{font:inherit;border:1px solid rgba(233,226,211,.4);border-radius:5px;padding:0 9px;margin:0 4px}
+.hp{margin-top:26px;font-size:24px;opacity:.35}
+#pause{background:rgba(0,0,0,.72);cursor:pointer}
+#pause p{font:italic 300 54px Spectral,Georgia,serif;opacity:.8;margin:0}
+#pause small{font-size:26px;opacity:.45;margin-top:18px}
+#end h2{font:italic 300 150px Spectral,Georgia,serif;margin:0 0 30px}
+#end p{font:italic 300 40px Spectral,Georgia,serif;opacity:.6;margin:0 0 70px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1080"></canvas>
+  <div id="hud"><div id="dot"></div><div id="prompt"></div><div id="inv"></div><div id="hint"></div></div>
+  <div id="title" class="screen">
+    <h1>Tally</h1>
+    <p class="sub">Your sister has been counting. You came back for her.</p>
+    <p id="load">Building the apartment block… <span id="pct">0%</span></p>
+    <button id="start" hidden>Enter</button>
+    <div class="controls">
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Shift</kbd> run · <kbd>C</kbd> crouch · <kbd>F</kbd> flashlight · <kbd>E</kbd> interact · mouse to look
+    </div>
+    <p class="hp">Headphones recommended · about 15 minutes · contains jump scares</p>
+  </div>
+  <div id="pause" class="screen" hidden><p>Paused</p><small>click to return</small></div>
+  <div id="end" class="screen" hidden><h2>Day 1.</h2><p>You walked out into the morning. Somewhere behind you, she starts a new count.</p><button id="again">Play again</button></div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

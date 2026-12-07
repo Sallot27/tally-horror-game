@@ -274,7 +274,7 @@ export const HAND = '"Reenie Beanie", "Segoe Script", cursive';
 export function noteTexture(lines: string[], seed: number) {
   const R = rng(seed);
   const { c, x } = canvas(512, 724);
-  x.fillStyle = '#cfc2a0'; x.fillRect(0, 0, 512, 724);
+  x.fillStyle = '#b3a684'; x.fillRect(0, 0, 512, 724);
   for (let i = 0; i < 5000; i++) { x.fillStyle = `rgba(${90 + R() * 60},${70 + R() * 40},${40},${R() * 0.06})`; x.fillRect(R() * 512, R() * 724, 2, 2); }
   for (let i = 0; i < 4; i++) {
     const gx = R() * 512, gy = R() * 724, rr = 60 + R() * 140;
@@ -314,24 +314,27 @@ function scratch(x: CanvasRenderingContext2D, R: () => number, x0: number, y0: n
   }
 }
 
-/** Five tallies + scratched circle, transparent decal */
-export function tallyDecal() {
-  const R = rng(77);
+/** n tallies (1-9) + scratched circle, transparent decal */
+export function tallyDecal(n = 5) {
+  const R = rng(77 + n);
   const { c, x } = canvas(512, 320);
   const L = 'rgba(20,14,10,0.92)', D = 'rgba(205,196,175,0.55)';
-  for (let i = 0; i < 4; i++) scratch(x, R, 70 + i * 40, 60, 64 + i * 40 + R() * 8, 260, L, D, 11);
-  scratch(x, R, 36, 220, 220, 96, L, D, 11);
+  let px = 30;
+  for (let i = 0; i < n; i++) {
+    const inGroup = i % 5;
+    if (inGroup === 4) { scratch(x, R, px - 4 * 34 - 16, 230, px - 8, 86, L, D, 11); px += 34; continue; }
+    scratch(x, R, px, 60, px - 6 + R() * 8, 260, L, D, 11); px += 34;
+  }
   x.lineWidth = 11;
   for (let k = 0; k < 2; k++) {
     x.strokeStyle = k ? L : D; x.beginPath();
     for (let a = 0; a <= Math.PI * 2.1; a += 0.15) {
-      const rr = 70 + (R() - 0.5) * 6;
-      const px = 380 + Math.cos(a) * rr + (k ? 0 : 1.5), py = 160 + Math.sin(a) * rr + (k ? 0 : 1.5);
-      a === 0 ? x.moveTo(px, py) : x.lineTo(px, py);
+      const rr = 62 + (R() - 0.5) * 6;
+      const qx = 430 + Math.cos(a) * rr + (k ? 0 : 1.5), qy = 160 + Math.sin(a) * rr + (k ? 0 : 1.5);
+      a === 0 ? x.moveTo(qx, qy) : x.lineTo(qx, qy);
     }
     x.stroke();
   }
-  // stray scratches
   for (let i = 0; i < 14; i++) { const sx = R() * 512, sy = R() * 320; scratch(x, R, sx, sy, sx + (R() - 0.5) * 40, sy + (R() - 0.5) * 40, 'rgba(200,190,170,0.4)', 'rgba(0,0,0,0.25)', 1.5); }
   return tex(c);
 }
@@ -356,12 +359,12 @@ export function tallyWall(seed = 5, w = 1024, h = 560) {
 }
 
 /** UV-reactive ink (white on transparent; shader tints it) */
-export function inkSquare8() {
+export function inkSquare8(digit = 8) {
   const R = rng(88);
   const { c, x } = canvas(512, 512);
   x.strokeStyle = 'rgba(255,255,255,0.95)'; x.lineWidth = 14; x.lineJoin = 'round';
   x.beginPath(); x.moveTo(70, 120); x.lineTo(212, 112); x.lineTo(218, 262); x.lineTo(64, 268); x.closePath(); x.stroke();
-  x.fillStyle = 'rgba(255,255,255,0.95)'; x.font = `300px ${HAND}`; x.fillText('8', 270, 300);
+  x.fillStyle = 'rgba(255,255,255,0.95)'; x.font = `300px ${HAND}`; x.fillText(String(digit), 270, 300);
   // drips
   for (let i = 0; i < 9; i++) { const dx = 70 + R() * 380, dy = 120 + R() * 160; x.lineWidth = 3 + R() * 4; x.beginPath(); x.moveTo(dx, dy); x.lineTo(dx + (R() - 0.5) * 4, dy + 60 + R() * 140); x.stroke(); }
   // handprint smear
@@ -469,3 +472,196 @@ export function paperPlain() {
 }
 
 export const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+
+// ===================== v2: signage, art, clues =====================
+export function plateTex(text: string, mirrored = false) {
+  const { c, x } = canvas(256, 96);
+  const g = x.createLinearGradient(0, 0, 0, 96); g.addColorStop(0, '#8a7448'); g.addColorStop(1, '#4c3c22');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 96);
+  x.strokeStyle = 'rgba(0,0,0,0.6)'; x.lineWidth = 6; x.strokeRect(6, 6, 244, 84);
+  if (mirrored) { x.translate(256, 0); x.scale(-1, 1); }
+  x.fillStyle = '#1a140c'; x.font = 'bold 56px "Special Elite", Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(text, 128, 52);
+  return tex(c);
+}
+export function muralTex(num: string, tallies: number, msg: string) {
+  const R = rng(500 + tallies);
+  const { c, x } = canvas(1024, 540);
+  x.fillStyle = 'rgba(120,12,10,0.88)'; x.font = 'bold 330px "Special Elite", Georgia, serif'; x.textBaseline = 'alphabetic';
+  x.fillText(num, 40, 330);
+  for (let i = 0; i < 40; i++) { const dx = 50 + R() * 330, dy = 120 + R() * 200; x.fillRect(dx, dy, 3 + R() * 3, 30 + R() * 140); }
+  x.strokeStyle = 'rgba(25,18,14,0.9)'; x.lineWidth = 9; x.lineCap = 'round';
+  let px = 470;
+  for (let i = 0; i < tallies; i++) {
+    const g = i % 5;
+    if (g === 4) { x.beginPath(); x.moveTo(px - 4 * 30 - 14, 290); x.lineTo(px - 6, 120); x.stroke(); px += 46; continue; }
+    x.beginPath(); x.moveTo(px, 110); x.lineTo(px - 4 + R() * 6, 300); x.stroke(); px += 30;
+  }
+  x.fillStyle = 'rgba(25,18,14,0.9)'; x.font = `62px ${HAND}`;
+  x.fillText(msg, 46, 470);
+  return tex(c);
+}
+export function noticeTex(title: string, lines: string[]) {
+  const R = rng(91);
+  const { c, x } = canvas(512, 700);
+  x.fillStyle = '#a49c88'; x.fillRect(0, 0, 512, 700);
+  for (let i = 0; i < 3000; i++) { x.fillStyle = `rgba(90,70,40,${R() * 0.07})`; x.fillRect(R() * 512, R() * 700, 2, 2); }
+  x.fillStyle = '#1d1a16'; x.font = 'bold 40px "Special Elite", Georgia, serif'; x.textAlign = 'center';
+  x.fillText(title, 256, 80);
+  x.fillRect(60, 100, 392, 3);
+  x.textAlign = 'left'; x.font = '27px "Special Elite", Georgia, serif';
+  let y = 150;
+  for (const l of lines) { x.fillText(l, 42, y); y += l === '' ? 18 : 38; }
+  x.fillStyle = 'rgba(160,30,20,0.85)'; x.font = `48px ${HAND}`; x.fillText('— she counts. you look.', 60, 660);
+  x.fillStyle = '#777'; x.beginPath(); x.arc(256, 26, 8, 0, 7); x.fill();
+  return tex(c);
+}
+export function portraitTex(v: 'normal' | 'eyes' | 'empty' | 'smile') {
+  const { c, x } = canvas(384, 512);
+  const g = x.createLinearGradient(0, 0, 0, 512); g.addColorStop(0, '#3a4a3a'); g.addColorStop(1, '#141a14');
+  x.fillStyle = g; x.fillRect(0, 0, 384, 512);
+  x.fillStyle = '#2a1e16'; x.beginPath(); x.ellipse(192, 250, 120, 170, 0, 0, 7); x.fill();
+  x.fillStyle = '#3a3a52'; x.beginPath(); x.moveTo(40, 512); x.quadraticCurveTo(192, 330, 344, 512); x.fill();
+  if (v !== 'empty') {
+    x.fillStyle = '#8f7058'; x.beginPath(); x.ellipse(192, 220, 78, 104, 0, 0, 7); x.fill();
+    x.fillStyle = 'rgba(80,50,40,0.5)'; x.beginPath(); x.ellipse(192, 300, 30, 6, 0, 0, 7); x.fill();
+    if (v === 'eyes') { for (const ex of [162, 222]) { x.fillStyle = '#d8d0c0'; x.beginPath(); x.ellipse(ex, 205, 22, 13, 0, 0, 7); x.fill(); x.fillStyle = '#000'; x.beginPath(); x.arc(ex + 9, 207, 9, 0, 7); x.fill(); } }
+    else { x.strokeStyle = '#3a2a22'; x.lineWidth = 4; for (const ex of [162, 222]) { x.beginPath(); x.arc(ex, 208, 14, Math.PI * 1.1, Math.PI * 1.9); x.stroke(); } }
+    if (v === 'smile') { x.strokeStyle = '#5a1010'; x.lineWidth = 6; x.beginPath(); x.arc(192, 260, 52, 0.2, Math.PI - 0.2); x.stroke(); }
+    else { x.strokeStyle = '#6a3a32'; x.lineWidth = 4; x.beginPath(); x.moveTo(170, 282); x.lineTo(214, 282); x.stroke(); }
+  }
+  for (let i = 0; i < 9000; i++) { x.fillStyle = `rgba(0,0,0,${Math.random() * 0.08})`; x.fillRect(Math.random() * 384, Math.random() * 512, 2, 2); }
+  return tex(c);
+}
+export function clockFaceTex() {
+  const { c, x } = canvas(256, 256);
+  x.fillStyle = '#d8d0bc'; x.beginPath(); x.arc(128, 128, 124, 0, 7); x.fill();
+  x.fillStyle = '#1a1814'; x.font = 'bold 26px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  for (let i = 1; i <= 12; i++) { const a = (i / 12) * Math.PI * 2 - Math.PI / 2; x.fillText(String(i), 128 + Math.cos(a) * 98, 128 + Math.sin(a) * 98); }
+  for (let i = 0; i < 60; i++) { const a = (i / 60) * Math.PI * 2; x.fillRect(128 + Math.cos(a) * 116 - 1, 128 + Math.sin(a) * 116 - 1, 2, 2); }
+  const g = x.createRadialGradient(128, 128, 60, 128, 128, 128); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(70,50,20,0.35)');
+  x.fillStyle = g; x.beginPath(); x.arc(128, 128, 124, 0, 7); x.fill();
+  return tex(c);
+}
+export function posterTex(name: string, you = false) {
+  const R = rng(61);
+  const { c, x } = canvas(384, 540);
+  x.fillStyle = '#b0aa98'; x.fillRect(0, 0, 384, 540);
+  for (let i = 0; i < 2500; i++) { x.fillStyle = `rgba(90,70,40,${R() * 0.08})`; x.fillRect(R() * 384, R() * 540, 2, 2); }
+  x.fillStyle = '#141210'; x.font = 'bold 64px "Special Elite", Georgia, serif'; x.textAlign = 'center'; x.fillText('MISSING', 192, 76);
+  x.fillStyle = '#9a948a'; x.fillRect(72, 100, 240, 260);
+  x.fillStyle = '#3a3630'; x.beginPath(); x.arc(192, 200, 54, 0, 7); x.fill(); x.beginPath(); x.ellipse(192, 360, 100, 90, 0, Math.PI, 0); x.fill();
+  if (you) { x.fillStyle = 'rgba(255,240,200,0.9)'; x.beginPath(); x.moveTo(250, 300); x.lineTo(312, 270); x.lineTo(312, 330); x.fill(); }
+  x.fillStyle = '#141210'; x.font = 'bold 44px "Special Elite", Georgia, serif'; x.fillText(name.toUpperCase().slice(0, 14), 192, 420);
+  x.font = '22px "Special Elite", Georgia, serif';
+  x.fillText(you ? 'LAST SEEN: ON THIS FLOOR' : 'LAST SEEN: BLOCK 7, FLOOR ?', 192, 462);
+  x.fillText(you ? 'STILL WALKING' : 'IF FOUND, KEEP COUNTING', 192, 494);
+  return tex(c);
+}
+export function drawingTex(figure: boolean) {
+  const { c, x } = canvas(384, 288);
+  x.fillStyle = '#efeadc'; x.fillRect(0, 0, 384, 288);
+  x.lineWidth = 6; x.lineCap = 'round';
+  x.strokeStyle = '#c24a2a'; x.strokeRect(40, 110, 120, 110); x.beginPath(); x.moveTo(30, 115); x.lineTo(100, 50); x.lineTo(170, 115); x.stroke();
+  x.strokeStyle = '#2a6ac2'; const kid = (px: number, h: number) => { x.beginPath(); x.arc(px, 150 - h, 14, 0, 7); x.moveTo(px, 164 - h); x.lineTo(px, 220); x.moveTo(px - 18, 190 - h / 2); x.lineTo(px + 18, 190 - h / 2); x.moveTo(px, 220); x.lineTo(px - 14, 250); x.moveTo(px, 220); x.lineTo(px + 14, 250); x.stroke(); };
+  kid(230, 0); kid(285, 12);
+  x.fillStyle = '#e0b020'; x.beginPath(); x.arc(340, 46, 26, 0, 7); x.fill();
+  if (figure) { x.fillStyle = '#111'; x.fillRect(318, 60, 22, 190); x.beginPath(); x.arc(329, 54, 18, 0, 7); x.fill(); x.fillRect(300, 90, 60, 8); }
+  x.fillStyle = '#333'; x.font = `34px ${HAND}`; x.fillText(figure ? 'me + E + it' : 'me + E', 40, 276);
+  return tex(c);
+}
+export function signTex(text: string, color = '#7fb08a') {
+  const { c, x } = canvas(256, 96);
+  x.fillStyle = '#101410'; x.fillRect(0, 0, 256, 96);
+  x.fillStyle = color; x.font = 'bold 60px Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 128, 50);
+  return tex(c);
+}
+export function footprintTex() {
+  const { c, x } = canvas(256, 1024);
+  x.fillStyle = 'rgba(30,24,18,0.75)';
+  for (let i = 0; i < 9; i++) {
+    const px = 128 + (i % 2 ? 34 : -34), py = 980 - i * 110;
+    x.beginPath(); x.ellipse(px, py, 22, 42, 0, 0, 7); x.fill();
+    for (let t = 0; t < 5; t++) { x.beginPath(); x.arc(px - 16 + t * 8, py - 50 - Math.abs(2 - t) * 3, 5, 0, 7); x.fill(); }
+  }
+  return tex(c);
+}
+export function handprintTex() {
+  const R = rng(17);
+  const { c, x } = canvas(512, 512);
+  x.fillStyle = 'rgba(40,20,14,0.8)';
+  for (let k = 0; k < 14; k++) {
+    const hx = 40 + R() * 430, hy = 40 + R() * 430, a = R() * 6.28;
+    x.save(); x.translate(hx, hy); x.rotate(a);
+    x.beginPath(); x.ellipse(0, 0, 22, 26, 0, 0, 7); x.fill();
+    for (let f = 0; f < 5; f++) { x.beginPath(); x.ellipse(-20 + f * 10, -36 - (f === 0 ? -14 : 0), 4.5, 15, f === 0 ? -0.8 : 0, 0, 7); x.fill(); }
+    x.restore();
+  }
+  return tex(c);
+}
+export function bulbPatternTex(pattern: boolean[]) {
+  const { c, x } = canvas(384, 288);
+  x.fillStyle = '#efeadc'; x.fillRect(0, 0, 384, 288);
+  x.lineWidth = 5; x.strokeStyle = '#333';
+  pattern.forEach((on, i) => {
+    const px = 50 + i * 71; x.beginPath(); x.moveTo(px, 20); x.lineTo(px, 90); x.stroke();
+    x.beginPath(); x.arc(px, 120, 28, 0, 7); x.fillStyle = on ? '#f2c230' : '#efeadc'; x.fill(); x.stroke();
+    if (on) { x.strokeStyle = '#f2a030'; for (let r = 0; r < 6; r++) { const a = r * 1.05; x.beginPath(); x.moveTo(px + Math.cos(a) * 36, 120 + Math.sin(a) * 36); x.lineTo(px + Math.cos(a) * 48, 120 + Math.sin(a) * 48); x.stroke(); } x.strokeStyle = '#333'; }
+  });
+  x.fillStyle = '#333'; x.font = `40px ${HAND}`; x.fillText('the way she liked it', 40, 250);
+  return tex(c);
+}
+export function polaroidClockTex(h: number, m: number) {
+  const { c, x } = canvas(256, 300);
+  x.fillStyle = '#f2efe6'; x.fillRect(0, 0, 256, 300);
+  x.fillStyle = '#2a2a26'; x.fillRect(18, 18, 220, 210);
+  x.fillStyle = '#d8d0bc'; x.beginPath(); x.arc(128, 123, 84, 0, 7); x.fill();
+  x.strokeStyle = '#111'; x.lineCap = 'round';
+  const ha = ((h % 12) + m / 60) / 12 * Math.PI * 2 - Math.PI / 2, ma = (m / 60) * Math.PI * 2 - Math.PI / 2;
+  x.lineWidth = 8; x.beginPath(); x.moveTo(128, 123); x.lineTo(128 + Math.cos(ha) * 44, 123 + Math.sin(ha) * 44); x.stroke();
+  x.lineWidth = 5; x.beginPath(); x.moveTo(128, 123); x.lineTo(128 + Math.cos(ma) * 70, 123 + Math.sin(ma) * 70); x.stroke();
+  for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; x.fillStyle = '#111'; x.fillRect(128 + Math.cos(a) * 74 - 3, 123 + Math.sin(a) * 74 - 3, 6, 6); }
+  x.fillStyle = '#333'; x.font = `38px ${HAND}`; x.fillText('the night she left', 26, 278);
+  return tex(c);
+}
+export function symbolTex(sym: number, color = '#d9c9a0', bg = '#2a2218') {
+  const { c, x } = canvas(256, 256);
+  x.fillStyle = bg; x.fillRect(0, 0, 256, 256);
+  x.strokeStyle = color; x.lineWidth = 16; x.lineJoin = 'round';
+  x.beginPath();
+  if (sym === 0) x.arc(128, 128, 70, 0, 7);
+  else if (sym === 1) { x.moveTo(128, 50); x.lineTo(206, 196); x.lineTo(50, 196); x.closePath(); }
+  else if (sym === 2) x.rect(58, 58, 140, 140);
+  else if (sym === 3) { x.moveTo(60, 60); x.lineTo(196, 196); x.moveTo(196, 60); x.lineTo(60, 196); }
+  else { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * (Math.PI * 4 / 5); i ? x.lineTo(128 + Math.cos(a) * 80, 128 + Math.sin(a) * 80) : x.moveTo(128 + Math.cos(a) * 80, 128 + Math.sin(a) * 80); } x.closePath(); }
+  x.stroke();
+  return tex(c);
+}
+export function chalkTex(n: number) {
+  const R = rng(3 + n);
+  const { c, x } = canvas(512, 320);
+  x.fillStyle = '#1e2620'; x.fillRect(0, 0, 512, 320);
+  for (let i = 0; i < 1500; i++) { x.fillStyle = `rgba(255,255,255,${R() * 0.04})`; x.fillRect(R() * 512, R() * 320, 3, 3); }
+  x.strokeStyle = 'rgba(235,235,225,0.9)'; x.lineWidth = 8; x.lineCap = 'round';
+  let px = 50, py = 70;
+  for (let i = 0; i < n; i++) {
+    if (i % 5 === 4) { x.beginPath(); x.moveTo(px - 4 * 26 - 12, py + 120); x.lineTo(px - 4, py + 10); x.stroke(); px += 46; }
+    else { x.beginPath(); x.moveTo(px, py); x.lineTo(px + R() * 4, py + 130); x.stroke(); px += 26; }
+    if (px > 470) { px = 50; py += 0; }
+  }
+  x.fillStyle = 'rgba(235,235,225,0.75)'; x.font = `40px ${HAND}`; x.fillText('how many of us are here?', 40, 290);
+  return tex(c);
+}
+export function matTex(text: string) {
+  const { c, x } = canvas(256, 128);
+  x.fillStyle = '#3a3024'; x.fillRect(0, 0, 256, 128);
+  for (let i = 0; i < 1600; i++) { x.fillStyle = `rgba(0,0,0,${Math.random() * 0.25})`; x.fillRect(Math.random() * 256, Math.random() * 128, 2, 2); }
+  x.fillStyle = '#c9b48a'; x.font = 'bold 30px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const words = text.split('\n'); words.forEach((w, i) => x.fillText(w, 128, 64 + (i - (words.length - 1) / 2) * 34));
+  return tex(c);
+}
+export function pageTex(lines: string[], seed: number, num: number) {
+  const t = noteTexture([`${num} / 7`, '', ...lines], seed);
+  return t;
+}

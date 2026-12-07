@@ -47,7 +47,7 @@ class GB {
 export class Door {
   pivot = new THREE.Group(); panel: THREE.Mesh;
   open = 0; target = 0; jolt = 0; moving = false; locked = false;
-  constructor(scene: THREE.Scene, public x: number, public z: number, public swing: number, mat: THREE.Material, knobMat: THREE.Material) {
+  constructor(scene: THREE.Object3D, public x: number, public z: number, public swing: number, mat: THREE.Material, knobMat: THREE.Material, public ox = 0) {
     this.pivot.position.set(x + 0.02, 0, z + 0.5);
     this.panel = new THREE.Mesh(new THREE.BoxGeometry(0.96, 2.15, 0.05), mat);
     this.panel.position.set(0.48, 1.075, 0);
@@ -67,8 +67,8 @@ export class Door {
     this.moving = Math.abs(this.open - prev) > 1e-4 || this.jolt > 0.001;
   }
   get blocking() { return this.open < 0.45; }
-  get collider(): Box2 { return [this.x, this.z + 0.3, this.x + 1, this.z + 0.7]; }
-  get center() { return new THREE.Vector3(this.x + 0.5, 1.2, this.z + 0.5); }
+  get collider(): Box2 { return [this.x + this.ox, this.z + 0.3, this.x + this.ox + 1, this.z + 0.7]; }
+  get center() { return new THREE.Vector3(this.x + this.ox + 0.5, 1.2, this.z + 0.5); }
 }
 
 export interface HallLight { light: THREE.SpotLight; tubeMat: THREE.MeshStandardMaterial; level: number; target: number; broken: boolean; flick: number; pos: THREE.Vector3; buzz?: GainNode; }
@@ -96,9 +96,20 @@ export function makeFigure() {
   return g;
 }
 
-export function buildLevel(scene: THREE.Scene, T: TexBank) {
-  const colliders: Box2[] = [];
-  const occluders: THREE.Object3D[] = [];
+export interface RunCfg { code: number[]; pageSpots: number[]; }
+
+
+export const PAGES: string[][] = [
+  ['Mom said the building is hungry,', 'but polite. It only takes', 'what nobody is counting.', '', 'So I count.'],
+  ['I count the stairs. I count', 'the doors. I count you while', 'you sleep, E.', '', 'One. Always one.'],
+  ['The man in 4C stopped counting', 'his days. Now 4C has no door.', 'Nobody remembers him but me.'],
+  ['If something is wrong,', 'go back down.', 'Never argue with the building.', 'It is older than arguing.'],
+  ['It looks like whoever', 'looks at it the longest.', '', 'Lately it looks like me.'],
+  ['I can keep the floors still', 'if I never stop counting.', '', 'I am so tired, E.'],
+  ['When you reach the top,', 'don\'t leave me counting.', 'Say my number.', 'Say ten.'],
+];
+
+export function makeMaterials(T: TexBank) {
   const std = (s: TX.TexSet, o: THREE.MeshStandardMaterialParameters = {}) =>
     new THREE.MeshStandardMaterial({ map: s.map, normalMap: s.normalMap, roughnessMap: s.roughnessMap, roughness: 1, metalness: 0, ...o });
   const cloneSet = (s: TX.TexSet, rx: number, ry: number): TX.TexSet => {
@@ -106,6 +117,7 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
     return { map: c(s.map), normalMap: c(s.normalMap), roughnessMap: c(s.roughnessMap) };
   };
   const M = {
+    std,
     wall: std(T.wall, { normalScale: new THREE.Vector2(1.2, 1.2) }),
     conc: std(T.conc),
     hall: std(T.hall, { normalScale: new THREE.Vector2(0.8, 0.8) }),
@@ -121,39 +133,102 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
     glass: new THREE.MeshStandardMaterial({ color: 0xa8b4b0, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.45 }),
     cardboard: new THREE.MeshStandardMaterial({ color: 0x6e5a40, roughness: 0.95 }),
   };
+  return M;
+}
+export type Mats = ReturnType<typeof makeMaterials>;
 
-  // ---------- shell ----------
-  const gWall = new GB(), gConc = new GB(), gWood = new GB(), gHall = new GB(), gCeil = new GB(), gSky = new GB();
+export interface ShellCfg { wall: (c: string) => THREE.Material; floor: (c: string) => THREE.Material; floorTile: (c: string) => number; height: (c: string) => number; ceil: (c: string) => 'sky' | 'ceil'; floorY?: (c: string) => number; noFloor?: (c: string) => boolean; }
+export function buildShell(scene: THREE.Object3D, map: string[], M: Mats, occluders: THREE.Object3D[], cfg: ShellCfg) {
+  const at = (x: number, z: number) => { const r = map[z]; if (!r || x < 0 || x >= r.length) return '#'; return r[x]; };
+  const geos = new Map<THREE.Material, GB>(); const floors = new Map<THREE.Material, GB>();
+  const gb = (m: Map<THREE.Material, GB>, mat: THREE.Material) => { if (!m.has(mat)) m.set(mat, new GB()); return m.get(mat) as GB; };
+  const gCeil = new GB(), gSky = new GB();
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (let z = 0; z < MAP.length; z++) for (let x = 0; x < MAP[z].length; x++) {
-    const c = cellAt(x, z); if (c === '#') continue;
-    const H = wallH(c);
-    const gb = c === ',' ? gWall : gConc;
+  for (let z = 0; z < map.length; z++) for (let x = 0; x < map[z].length; x++) {
+    const c = at(x, z); if (c === '#') continue;
+    const H = cfg.height(c), base = cfg.floorY ? cfg.floorY(c) : 0;
+    const g = gb(geos, cfg.wall(c));
     for (const [dx, dz] of dirs) {
-      const nc = cellAt(x + dx, z + dz);
-      let y0 = -1, y1 = -1;
-      if (nc === '#') { y0 = 0; y1 = H; } else if (wallH(nc) < H) { y0 = wallH(nc); y1 = H; }
-      if (y0 < 0) continue;
+      const nc = at(x + dx, z + dz);
+      let y0 = -99, y1 = -99;
+      if (nc === '#') { y0 = base; y1 = H; } else if (cfg.height(nc) < H) { y0 = cfg.height(nc); y1 = H; }
+      if (y0 === -99) continue;
       const nx = -dx, nz = -dz, rx = nz, rz = -nx;
       const cx = x + 0.5 + dx * 0.5, cz = z + 0.5 + dz * 0.5;
       const p0 = [cx - rx * 0.5, y0, cz - rz * 0.5], p1 = [cx + rx * 0.5, y0, cz + rz * 0.5];
       const p2 = [cx + rx * 0.5, y1, cz + rz * 0.5], p3 = [cx - rx * 0.5, y1, cz - rz * 0.5];
-      const u = (p: number[]) => (p[0] * rx + p[2] * rz) / 3;
-      gb.quad([p0, p1, p2, p3], [nx, 0, nz], [[u(p0), y0 / 3], [u(p1), y0 / 3], [u(p2), y1 / 3], [u(p3), y1 / 3]]);
+      const u = (q: number[]) => (q[0] * rx + q[2] * rz) / 3;
+      g.quad([p0, p1, p2, p3], [nx, 0, nz], [[u(p0), y0 / 3], [u(p1), y0 / 3], [u(p2), y1 / 3], [u(p3), y1 / 3]]);
     }
-    const fg = c === ',' ? gWood : gHall, ts = c === ',' ? 2 : 4;
-    fg.quad([[x, 0, z + 1], [x + 1, 0, z + 1], [x + 1, 0, z], [x, 0, z]], [0, 1, 0],
-      [[x / ts, -(z + 1) / ts], [(x + 1) / ts, -(z + 1) / ts], [(x + 1) / ts, -z / ts], [x / ts, -z / ts]]);
-    const cg = c === 's' ? gSky : gCeil;
+    if (!(cfg.noFloor && cfg.noFloor(c))) {
+      const fg = gb(floors, cfg.floor(c)), ts = cfg.floorTile(c);
+      fg.quad([[x, 0, z + 1], [x + 1, 0, z + 1], [x + 1, 0, z], [x, 0, z]], [0, 1, 0],
+        [[x / ts, -(z + 1) / ts], [(x + 1) / ts, -(z + 1) / ts], [(x + 1) / ts, -z / ts], [x / ts, -z / ts]]);
+    }
+    const cg = cfg.ceil(c) === 'sky' ? gSky : gCeil;
     cg.quad([[x, H, z], [x + 1, H, z], [x + 1, H, z + 1], [x, H, z + 1]], [0, -1, 0],
       [[x / 3, z / 3], [(x + 1) / 3, z / 3], [(x + 1) / 3, (z + 1) / 3], [x / 3, (z + 1) / 3]]);
   }
-  const shellMesh = (g: GB, m: THREE.Material, cast = true) => {
+  const mk = (g: GB, m: THREE.Material, cast = true) => {
+    if (!g.p.length) return null;
     const me = new THREE.Mesh(g.geo(), m); me.receiveShadow = true; me.castShadow = cast; scene.add(me); occluders.push(me); return me;
   };
-  shellMesh(gWall, M.wall); shellMesh(gConc, M.conc); shellMesh(gWood, M.wood, false); shellMesh(gHall, M.hall, false); shellMesh(gCeil, M.ceil);
+  const meshes: Record<string, THREE.Mesh | null> = {};
+  for (const [m, g] of geos) meshes['w' + (m as any).uuid] = mk(g, m);
+  for (const [m, g] of floors) mk(g, m, false);
+  mk(gCeil, M.ceil);
   const skyMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffd8b0, emissiveIntensity: 0 });
-  shellMesh(gSky, skyMat, false);
+  mk(gSky, skyMat, false);
+  return { skyMat };
+}
+
+export function makeKit(scene: THREE.Object3D, M: Mats, ox: number, colliders: Box2[], occluders: THREE.Object3D[]) {
+  const box = (w: number, h: number, d: number, m: THREE.Material | THREE.Material[], x: number, y: number, z: number, collide = true, ry = 0, parent: THREE.Object3D = scene) => {
+    const me = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m as any);
+    me.position.set(x, y + h / 2, z); me.rotation.y = ry; me.castShadow = me.receiveShadow = true; parent.add(me);
+    if (collide) { const sw = Math.abs(Math.sin(ry)) > 0.7; const hw = (sw ? d : w) / 2, hd = (sw ? w : d) / 2; colliders.push([x + ox - hw, z - hd, x + ox + hw, z + hd]); occluders.push(me); }
+    return me;
+  };
+  const cyl = (rt: number, rb: number, h: number, m: THREE.Material, x: number, y: number, z: number, seg = 16, parent: THREE.Object3D = scene) => {
+    const me = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m); me.position.set(x, y + h / 2, z); me.castShadow = me.receiveShadow = true; parent.add(me); return me;
+  };
+  const decal = (w: number, h: number, mat: THREE.Material, pos: THREE.Vector3, ry: number, parent: THREE.Object3D = scene) => {
+    const me = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); me.position.copy(pos); me.rotation.y = ry; parent.add(me); return me;
+  };
+  const note = (lines: string[], seed: number, x: number, y: number, z: number, rz: number, parent: THREE.Object3D = scene) => {
+    const m = new THREE.MeshStandardMaterial({ map: TX.noteTexture(lines, seed), roughness: 0.9, side: THREE.DoubleSide });
+    const me = new THREE.Mesh(new THREE.PlaneGeometry(0.21, 0.297), m);
+    me.position.set(x, y, z); me.rotation.set(-Math.PI / 2, 0, rz); me.receiveShadow = true; parent.add(me);
+    me.userData.inspectRot = new THREE.Euler(0, 0, 0); me.userData.kind = 'note';
+    return me;
+  };
+  const page = (idx: number, x: number, y: number, z: number, rz: number, parent: THREE.Object3D = scene) => {
+    const m = new THREE.MeshStandardMaterial({ map: TX.pageTex(PAGES[idx], 700 + idx, idx + 1), roughness: 0.9, side: THREE.DoubleSide });
+    const me = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.226), m);
+    me.position.set(x, y, z); me.rotation.set(-Math.PI / 2, 0, rz); me.receiveShadow = true; parent.add(me);
+    me.userData.inspectRot = new THREE.Euler(0, 0, 0); me.userData.kind = 'page'; me.userData.pageIdx = idx;
+    return me;
+  };
+  const battery = (x: number, y: number, z: number, parent: THREE.Object3D = scene) => {
+    const g = new THREE.Group();
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.0145, 0.0145, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0x2f3a2a, roughness: 0.4, metalness: 0.3 }));
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.004, 10), M.brass); cap.position.y = 0.027;
+    g.add(b, cap); g.rotation.z = Math.PI / 2; g.position.set(x, y + 0.0145, z); g.rotation.y = Math.random() * 3;
+    g.traverse((o: any) => (o.castShadow = true)); parent.add(g);
+    return g;
+  };
+  return { box, cyl, decal, note, page, battery };
+}
+
+export function buildLevel(scene: THREE.Object3D, T: TexBank, run: RunCfg) {
+  const colliders: Box2[] = [];
+  const occluders: THREE.Object3D[] = [];
+  const M = makeMaterials(T); const std = M.std;
+
+  const { skyMat } = buildShell(scene, MAP, M, occluders, {
+    wall: (c) => (c === ',' ? M.wall : M.conc), floor: (c) => (c === ',' ? M.wood : M.hall), floorTile: (c) => (c === ',' ? 2 : 4),
+    height: wallH, ceil: (c) => (c === 's' ? 'sky' : 'ceil'),
+  });
 
   // lintels over doors
   const doorCells: Record<string, [number, number]> = {};
@@ -180,34 +255,7 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
   };
   for (const d of Object.values(doors)) occluders.push(d.panel);
 
-  // ---------- helpers ----------
-  const box = (w: number, h: number, d: number, m: THREE.Material | THREE.Material[], x: number, y: number, z: number, collide = true, ry = 0, parent: THREE.Object3D = scene) => {
-    const me = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m as any);
-    me.position.set(x, y + h / 2, z); me.rotation.y = ry; me.castShadow = me.receiveShadow = true; parent.add(me);
-    if (collide) { const sw = Math.abs(Math.sin(ry)) > 0.7; const hw = (sw ? d : w) / 2, hd = (sw ? w : d) / 2; colliders.push([x - hw, z - hd, x + hw, z + hd]); occluders.push(me); }
-    return me;
-  };
-  const cyl = (rt: number, rb: number, h: number, m: THREE.Material, x: number, y: number, z: number, seg = 16, parent: THREE.Object3D = scene) => {
-    const me = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m); me.position.set(x, y + h / 2, z); me.castShadow = me.receiveShadow = true; parent.add(me); return me;
-  };
-  const decal = (w: number, h: number, mat: THREE.Material, pos: THREE.Vector3, ry: number) => {
-    const me = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); me.position.copy(pos); me.rotation.y = ry; scene.add(me); return me;
-  };
-  const note = (lines: string[], seed: number, x: number, y: number, z: number, rz: number) => {
-    const m = new THREE.MeshStandardMaterial({ map: TX.noteTexture(lines, seed), roughness: 0.9, side: THREE.DoubleSide });
-    const me = new THREE.Mesh(new THREE.PlaneGeometry(0.21, 0.297), m);
-    me.position.set(x, y, z); me.rotation.set(-Math.PI / 2, 0, rz); me.receiveShadow = true; scene.add(me);
-    me.userData.inspectRot = new THREE.Euler(0, 0, 0); me.userData.kind = 'note';
-    return me;
-  };
-  const battery = (x: number, y: number, z: number) => {
-    const g = new THREE.Group();
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.0145, 0.0145, 0.05, 16), new THREE.MeshStandardMaterial({ color: 0x2f3a2a, roughness: 0.4, metalness: 0.3 }));
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.004, 10), M.brass); cap.position.y = 0.027;
-    g.add(b, cap); g.rotation.z = Math.PI / 2; g.position.set(x, y + 0.0145, z); g.rotation.y = Math.random() * 3;
-    g.traverse((o: any) => (o.castShadow = true)); scene.add(g);
-    return g;
-  };
+  const K = makeKit(scene, M, 0, colliders, occluders); const { box, cyl, decal, note, battery } = K;
   const woodMat = M.furn;
 
   // ================= ROOM A: bedroom =================
@@ -247,7 +295,7 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
   tape.position.set(1.72, 0.61, 1.52); tape.rotation.y = 0.5; tape.castShadow = true; scene.add(tape);
   tape.userData.inspectRot = new THREE.Euler(Math.PI / 2, 0, 0); tape.userData.kind = 'item';
   // tally scratches above the nightstand
-  const tallyMat = new THREE.MeshStandardMaterial({ map: TX.tallyDecal(), transparent: true, roughness: 0.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  const tallyMat = new THREE.MeshStandardMaterial({ map: TX.tallyDecal(run.code[0]), transparent: true, roughness: 0.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
   decal(0.66, 0.41, tallyMat, new THREE.Vector3(3.2, 1.05, 1.006), 0);
   // dresser + note + battery
   box(0.5, 0.9, 1.2, woodMat, 6.73, 0, 2.6);
@@ -411,10 +459,17 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
   const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.009, 8, 20, Math.PI), M.brass); shackle.position.set(0, 0.12, 0); lockG.add(shackle);
 
   // UV ink
-  const inkHall = decal(0.9, 0.9, inkMaterial(TX.inkSquare8()), new THREE.Vector3(21.006, 1.45, 14.6), Math.PI / 2);
+  const inkHall = decal(0.9, 0.9, inkMaterial(TX.inkSquare8(run.code[2])), new THREE.Vector3(21.006, 1.45, 14.6), Math.PI / 2);
   decal(0.9, 0.9, inkMaterial(TX.inkText(['it can\'t see', 'this light'], 33)), new THREE.Vector3(14.006, 1.5, 4.0), Math.PI / 2);
   decal(0.8, 0.8, inkMaterial(TX.inkText(['still', 'counting'], 34)), new THREE.Vector3(9.4, 1.6, 9.994), Math.PI);
   decal(0.7, 0.7, inkMaterial(TX.inkText(['under the', 'tape, E'], 35)), new THREE.Vector3(6.994, 1.5, 4.6), -Math.PI / 2);
+
+  // ================= PAGES (3 of 7 hidden in the apartment, spots vary per run) =================
+  const PAGE_SPOTS: [number, number, number, number][] = [
+    [2.35, 0.004, 3.45, 0.4], [1.8, 0.004, 5.7, -0.6], [20.72, 1.628, 3.5, 1.2], [1.55, 0.004, 11.4, 0.3],
+    [22.4, 0.004, 14.1, -1.0], [15.3, 0.004, 5.4, 0.8], [7.75, 1.104, 8.25, 0.2],
+  ];
+  const pages = run.pageSpots.map((spot, k) => { const [px, py, pz, r] = PAGE_SPOTS[spot]; return K.page(k, px, py, pz, r); });
 
   // ================= STAIRWELL =================
   for (let i = 0; i < 6; i++) box(3, 0.18 * (i + 1), 0.3, M.conc, 21.5, 0, 19.25 + i * 0.3, false);
@@ -477,7 +532,7 @@ export function buildLevel(scene: THREE.Scene, T: TexBank) {
     obj: {
       drawerA, drawerAFront, fuse, tape, noteA, batt1, batt2, batt3, noteB, drawerB, drawerBFront, uvBulb,
       deck, deckTape, deckLed, radio, lid, lidPivot, socket, fuseSlot, lever, leverArm, grip, ledBMat,
-      lockG, lockPlate, dials, plate, chairC, eye, inkHall, fuseBox,
+      lockG, lockPlate, dials, plate, chairC, eye, inkHall, fuseBox, pages,
     },
     spawn: { x: 4.3, z: 4.9, yaw: 0.45 },
   };

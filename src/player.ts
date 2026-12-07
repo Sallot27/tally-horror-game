@@ -10,6 +10,7 @@ export class Player {
   yaw = 0; pitch = 0; tYaw = 0; tPitch = 0;
   crouch = 0; stamina = 1; phase = 0; speed = 0; sprinting = false;
   radius = 0.28;
+  wallFn: (x: number, z: number) => boolean = isWall;
   onStep: (vol: number) => void = () => {};
   private lastSin = 0;
 
@@ -62,7 +63,7 @@ export class Player {
   collide(extra: Box2[]) {
     for (let it = 0; it < 2; it++) {
       const cx = Math.floor(this.pos.x), cz = Math.floor(this.pos.z);
-      for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) if (isWall(x, z)) this.push([x, z, x + 1, z + 1]);
+      for (let z = cz - 1; z <= cz + 1; z++) for (let x = cx - 1; x <= cx + 1; x++) if (this.wallFn(x, z)) this.push([x, z, x + 1, z + 1]);
       for (const b of extra) this.push(b);
     }
   }

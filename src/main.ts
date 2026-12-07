@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import * as TX from './textures';
-import { buildLevel, makeFigure, cellAt, type Level, type Box2, type TexBank } from './level';
+import '@fontsource/reenie-beanie/400.css';
+import '@fontsource/special-elite/400.css';
+import '@fontsource/spectral/300.css';
+import '@fontsource/spectral/300-italic.css';
+import { buildLevel, makeFigure, cellAt, isWall, makeMaterials, PAGES, type Level, type Box2, type TexBank } from './level';
+import { buildLoop, buildPuzzle, rollScare, OX, START, loopCell, PUZZLE_KINDS, type LoopWorld, type LoopCtx, type Puzzle, type ScareKind } from './loop';
+import { meta, saveMeta, loadSave, writeSave, clearSave, ENDINGS, hostName, fmtTime, type Save } from './meta';
 import { GameAudio } from './audio';
 import { makePost } from './post';
 import { Player } from './player';
@@ -51,7 +57,31 @@ const S = {
   fx: { shake: 0, fov: 0, ca: 0, distort: 0 },
   camSmooth: 0, fade: 1, fadeTarget: 1, fadeSpeed: 1,
 };
-const CODE = [5, 3, 8];
+// ---------- this run: code digits, scare variants and page spots are rolled fresh every time ----------
+const TEST = new URLSearchParams(location.search).has('test');
+const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+const R = TX.rng(seed);
+const pick = <T,>(a: readonly T[]) => a[Math.floor(R() * a.length)];
+const CODE = [1 + Math.floor(R() * 9), 1 + Math.floor(R() * 9), 1 + Math.floor(R() * 9)];
+const VAR = {
+  slam: pick(['slam', 'creep'] as const), breaker: pick(['stare', 'closeup'] as const), peek: pick(['eye', 'beside'] as const),
+  uv: pick(['doorway', 'behind', 'slams'] as const), cross: pick(['bend', 'doorB'] as const),
+};
+const PAGE_SPOTS = [0, 1, 2, 3, 4, 5, 6].sort(() => R() - 0.5).slice(0, 3);
+const settings = (() => { try { return Object.assign({ sens: 1, vol: 0.9 }, JSON.parse(localStorage.getItem('tally.settings') || '{}')); } catch { return { sens: 1, vol: 0.9 }; } })();
+const saveSettings = () => { try { localStorage.setItem('tally.settings', JSON.stringify(settings)); } catch {} };
+const RUN = { pages: [] as number[], startSec: 0, floors: 0, resets: 0, looks: 0 };
+type Act = 'prologue' | 'loop';
+let act: Act = 'prologue';
+const proRoot = new THREE.Group(), loopRoot = new THREE.Group(); scene.add(proRoot, loopRoot); loopRoot.visible = false;
+let LW: LoopWorld;
+let loopMats: ReturnType<typeof makeMaterials>;
+const GOAL = 10, PUZZLE_AT = [2, 4, 6, 8];
+const LS = {
+  count: 0, mode: 'normal' as 'normal' | 'puzzle' | 'final', solvedAt: [] as number[], solvedKinds: [] as string[], recent: [] as string[],
+  scare: { kind: 'none' as ScareKind, atX: 0, done: false }, phone: 0, idle: 0, moving: false, tension: 0, first: true, transitioning: false, breathArmed: 0,
+};
+let puzzle: Puzzle | null = null;
 
 // timers
 const timers: { t: number; fn: () => void }[] = [];
@@ -134,7 +164,7 @@ function hitbox(parent: THREE.Object3D, w: number, h: number, d: number, x: numb
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial()); m.visible = false; m.position.set(x, y, z); parent.add(m); return m;
 }
 const removeIA = (obj: THREE.Object3D) => { const i = IAs.findIndex((a) => a.obj === obj); if (i >= 0) IAs.splice(i, 1); obj.traverse((o) => delete o.userData.ia); rebuildTargets(); };
-const rebuildTargets = () => { rayTargets = [...IAs.map((a) => a.obj), ...L.occluders]; };
+const rebuildTargets = () => { rayTargets = [...IAs.map((a) => a.obj), ...(act === 'loop' ? LW.occluders : L.occluders)]; };
 
 function toggleDoor(k: 'A' | 'B' | 'C' | 'X') {
   const d = L.doors[k];
@@ -191,13 +221,24 @@ function setupInteractions() {
     else audio.click(P.deck, 0.3);
   });
   addIA(o.radio, () => 'radio', () => { S.radioOn = !S.radioOn; audio.click(audio.sfx, 0.3); audio.setRadio(S.radioOn ? 0.05 : 0, 0.15); });
+  for (const pg of o.pages) addIA(pg, () => 'read page', () => inspectPage(pg));
   rebuildTargets();
+}
+
+function inspectPage(pg: THREE.Object3D) {
+  inspect(pg, true, () => collectPage(pg.userData.pageIdx));
+  hint('E  keep page');
+}
+function collectPage(idx: number) {
+  if (!RUN.pages.includes(idx)) RUN.pages.push(idx);
+  toast(`page ${RUN.pages.length} / 7`, 4);
+  audio.rustle();
 }
 
 function playTape() {
   S.tapeBusy = true; (L.obj.deckLed.material as THREE.MeshStandardMaterial).emissiveIntensity = 2;
   audio.setRadio(0, 0.4); audio.setAmbience(0.35, 1);
-  const dur = audio.tape(P.deck);
+  const dur = audio.tape(P.deck, CODE[1]);
   later(dur, () => {
     S.tapeBusy = false; S.tapePlayed = true; (L.obj.deckLed.material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
     audio.setAmbience(1, 3); if (S.radioOn && S.uvScare.phase !== 'armed') audio.setRadio(0.05, 2);
@@ -214,15 +255,24 @@ function pullLever() {
 function powerOn() {
   S.power = true; audio.powerUp(P.fuseBox);
   L.lights.hall.forEach((h, i) => later(0.6 + i * 0.45 + Math.random() * 0.2, () => { h.target = 1; h.flick = 0.7 + Math.random() * 0.5; }));
-  placeFig(22.3, 9.0, -Math.PI / 2);
-  S.breaker = { phase: 'watch', t: 0, seen: 0 };
+  if (VAR.breaker === 'stare') placeFig(22.3, 9.0, -Math.PI / 2);
+  S.breaker = { phase: 'watch', t: VAR.breaker === 'stare' ? 0 : 12, seen: 0 };
 }
 
 function takeUV() {
   S.inv.uv = true; toast('violet bulb  ·  Q', 5);
   S.uvScare = { phase: 'armed', t: 0 };
   audio.setAmbience(0, 1.4); audio.setRadio(0, 0.25);
-  placeFig(17.5, 6.3, Math.PI);
+  if (VAR.uv === 'doorway') placeFig(17.5, 6.3, Math.PI);
+  else if (VAR.uv === 'behind') {
+    camera.getWorldDirection(fwd); const bx = THREE.MathUtils.clamp(player.pos.x - fwd.x * 1.3, 14.4, 20.4), bz = THREE.MathUtils.clamp(player.pos.z - fwd.z * 1.3, 1.3, 6.6);
+    placeFig(bx, bz, Math.atan2(player.pos.x - bx, player.pos.z - bz));
+  } else {
+    S.uvScare.phase = 'slams';
+    later(2.5, () => { audio.pop(P.deck); L.lights.lampB.intensity = 0; (L.lights.shade.material as THREE.MeshStandardMaterial).emissiveIntensity = 0; S.forceOff = 1.2; });
+    for (const [k, t] of [['A', 3.4], ['C', 4.0], ['X', 4.5], ['B', 5.2]] as const) later(t, () => { audio.slam(P['door' + k], 0.7); L.doors[k].jolt = 0.04; S.fx.shake = Math.max(S.fx.shake, 0.25); S.danger = Math.max(S.danger, 0.7); });
+    later(8, () => { L.lights.lampB.intensity = 3.2; (L.lights.shade.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.4; audio.setAmbience(1, 5); if (S.radioOn) audio.setRadio(0.05, 5); S.uvScare.phase = 'done'; });
+  }
   S.danger = Math.max(S.danger, 0.2);
 }
 
@@ -319,8 +369,13 @@ function director(dt: number) {
   // 1) leaving the bedroom: the door eases shut behind you, then something walks upstairs
   if (!S.slam && d.A.open > 0.5 && p.z > 8.8 && S.mode === 'play') {
     S.slam = true;
-    later(1.2, () => { d.A.target = 0; audio.creak(P.doorA, 1.4, 0.18, 85); });
-    later(2.5, () => { audio.slam(P.doorA, 0.8); S.fx.shake = 0.15; S.danger = Math.max(S.danger, 0.4); });
+    if (VAR.slam === 'slam') {
+      later(1.2, () => { d.A.target = 0; audio.creak(P.doorA, 1.4, 0.18, 85); });
+      later(2.5, () => { audio.slam(P.doorA, 0.8); S.fx.shake = 0.15; S.danger = Math.max(S.danger, 0.4); });
+    } else {
+      later(1.0, () => { d.A.target = 0; audio.creak(P.doorA, 3.2, 0.1, 70); });
+      later(3.6, () => { camera.getWorldDirection(fwd); audio.whisper(audio.panner(V(player.pos.x - fwd.z * 0.4, 1.6, player.pos.z + fwd.x * 0.4), audio.sfx, 0.5, 2), 1.6, 0.4); S.danger = Math.max(S.danger, 0.45); });
+    }
     later(4.5, () => audio.distantSteps(V(2, 3.8, 9), V(19, 3.8, 9), 12, 0.7));
   }
   // 2) after power returns: something knocks from inside the sealed room
@@ -345,15 +400,25 @@ function director(dt: number) {
   } else if (B.phase === 'dark') {
     B.t += dt;
     if (B.t > 2.8) {
-      B.phase = 'done';
       L.lights.hall.forEach((h, i) => later(i * 0.3 + Math.random() * 0.2, () => { h.target = 1; h.flick = 0.5; }));
-      audio.setAmbience(1, 3);
-      later(1.4, () => { audio.click(P.doorB, 0.6); audio.clunk(P.doorB, 0.3); L.obj.ledBMat.emissive.setHex(0x5aff7a); L.obj.ledBMat.emissiveIntensity = 0.5; });
-      L.lights.lampB.intensity = 3.2; (L.lights.shade.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.4;
+      if (VAR.breaker === 'closeup' && p.z < 10.2) {
+        // the lights come back... and it is right there
+        camera.getWorldDirection(fwd);
+        const fx = THREE.MathUtils.clamp(p.x + Math.sign(fwd.x || 1) * 2.4, 1.5, 22.4);
+        placeFig(fx, 9.0, fx > p.x ? -Math.PI / 2 : Math.PI / 2);
+        B.phase = 'closeup'; B.t = 0;
+      } else finishBreaker();
     }
+  } else if (B.phase === 'closeup') {
+    B.t += dt;
+    if (B.t > 1.1) { shock(1); S.forceOff = 0.5; L.lights.hall.forEach((h) => (h.flick = 0.5)); later(0.35, hideFig); finishBreaker(); }
   }
   // 4) after the tape: a shape crosses the end of the corridor
-  if (S.tapePlayed && !S.cross && S.mode === 'play' && p.z > 8 && p.z < 10 && p.x < 16) {
+  if (VAR.cross === 'doorB' && S.tapePlayed && !S.cross && S.mode === 'play' && p.x > 14 && p.z < 6.5 && L.doors.B.open > 0.5) {
+    const l = lookDot(V(17.5, 1.5, 8.6));
+    if (l.dot > 0.85) { S.cross = true; walkFig(V(15.6, 0, 9.0), V(19.6, 0, 9.0), 1.6); audio.distantSteps(V(15.6, 0.2, 9), V(19.6, 0.2, 9), 4, 0.4); S.danger = Math.max(S.danger, 0.55); }
+  }
+  if (VAR.cross === 'bend' && S.tapePlayed && !S.cross && S.mode === 'play' && p.z > 8 && p.z < 10 && p.x < 16) {
     const l = lookDot(V(21.8, 1.5, 9.3));
     if (l.dot > 0.9) {
       S.cross = true;
@@ -367,7 +432,7 @@ function director(dt: number) {
   const U = S.uvScare;
   if (U.phase === 'armed' && S.mode === 'play') {
     U.t += dt;
-    const l = lookDot(V(17.5, 1.75, 6.3));
+    const l = lookDot(V(fig.position.x, 1.75, fig.position.z));
     S.danger = Math.max(S.danger, 0.2 + Math.min(0.3, U.t * 0.05));
     if (U.t > 0.8 && l.dot > 0.8 && l.dist < 7) {
       U.phase = 'done'; shock(1);
@@ -383,8 +448,15 @@ function director(dt: number) {
   if (S.solved && L.doors.X.open > 0.6) {
     const k = Math.min(1, (L.doors.X.open - 0.6) / 0.4);
     L.lights.stair.intensity = 150 * k; L.lights.skyMat.emissiveIntensity = 2.2 * k; FL.warmInt.value = 1.4 * k;
-    if (p.z > 18.6 && S.mode === 'play') endGame();
+    if (p.z > 18.6 && S.mode === 'play' && !LS.transitioning) enterLoopFromPrologue();
   }
+}
+
+function finishBreaker() {
+  S.breaker.phase = 'done';
+  audio.setAmbience(1, 3);
+  later(1.4, () => { audio.click(P.doorB, 0.6); audio.clunk(P.doorB, 0.3); L.obj.ledBMat.emissive.setHex(0x5aff7a); L.obj.ledBMat.emissiveIntensity = 0.5; });
+  L.lights.lampB.intensity = 3.2; (L.lights.shade.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.4;
 }
 
 function endGame() {
@@ -395,6 +467,247 @@ function endGame() {
   later(4.2, () => { document.exitPointerLock?.(); $('end').hidden = false; });
 }
 
+// ============================== THE LOOP ==============================
+const loopBuzz: GainNode[] = [];
+let loopIAsReady = false;
+const loopPos = () => ({ x: player.pos.x - OX, z: player.pos.z });
+function loopCtx(): LoopCtx {
+  return {
+    audio, camera, playerPos: player.pos, fig,
+    placeFig, hideFig, shock, lookDot, later,
+    danger: (v) => (S.danger = Math.max(S.danger, v)),
+    forceDark: (sec) => { LW.lights.forEach((l) => (l.flick = sec)); S.forceOff = Math.max(S.forceOff, sec); },
+    meta: () => ({ name: hostName(), lookBacks: meta.lookBacks, resets: meta.resets, sessions: meta.sessions }),
+    rng: R,
+    pageAvailable: () => { for (let i = 3; i < 7; i++) if (!RUN.pages.includes(i)) return i; return null; },
+    inspect: (obj) => inspect(obj, true),
+  };
+}
+function muralMsg(afterReset: boolean) {
+  if (afterReset) return pick(['you weren\'t looking', 'back to the start, E', 'I wiped it. count again', 'wrong. wrong. wrong.']);
+  if (LS.count === 0 && LS.first) return 'count with me';
+  const d = new Date(), hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  const opts = [
+    'keep walking', `you looked back ${meta.lookBacks} times`, `${meta.resets} times you chose wrong`, `it's ${hh}:${mm}. you should be asleep`,
+    `visit ${meta.sessions}. you keep coming back`, `${hostName()}, I counted you`, 'don\'t trust the painting', 'I can hear you breathing',
+    `${meta.floorsWalked} floors. my legs hurt too`, 'up is not always out', 'it learns your habits', `${RUN.pages.length} of my pages. find the rest`,
+  ];
+  return pick(opts);
+}
+
+function registerLoopIAs() {
+  if (loopIAsReady) return; loopIAsReady = true;
+  const d = LW.doors;
+  for (const k of ['a', 'b', 'c', 'd', 'e'] as const) {
+    const door = d[k];
+    addIA(door.panel, () => 'locked', () => { audio.rattle(audio.panner(door.center)); door.jolt = 0.015; });
+  }
+  addIA(d.P.panel, () => (LS.mode === 'puzzle' ? (d.P.target > 0.5 ? 'close' : 'open') : 'locked'), () => {
+    if (LS.mode !== 'puzzle') { audio.rattle(audio.panner(d.P.center)); d.P.jolt = 0.015; return; }
+    d.P.target = d.P.target > 0.5 ? 0 : 1; audio.creak(audio.panner(d.P.center), 1.1, 0.16, 100);
+  });
+  addIA(LW.phone, () => (LW.activeId === 'phoneRinging' ? 'answer' : null), () => answerPhone());
+  addIA(LW.mara, () => (LW.mara.visible ? 'take her hand' : null), () => ending('two'));
+  rebuildTargets();
+}
+function answerPhone() {
+  const a = LW.anomalies.find((x) => x.id === 'phoneRinging'); a?.revert();
+  LS.phone++; meta.phoneAnswers++; saveMeta();
+  audio.click(audio.sfx, 0.4);
+  const pn = audio.panner(V(player.pos.x, 1.6, player.pos.z), audio.sfx, 0.4, 2);
+  audio.setAmbience(0, 0.4);
+  later(0.8, () => audio.whisper(pn, 2.2, 0.45));
+  const lines = ['“…you can stay.”', '“…it is warm in here. stay.”', '“…count with me.”'];
+  later(1.2, () => toast(lines[Math.min(2, LS.phone - 1)], 4));
+  if (LS.phone >= 3) later(3.6, () => ending('stay'));
+  else later(4, () => audio.setAmbience(1, 3));
+}
+
+function clearPuzzle() {
+  if (!puzzle) return;
+  for (const [obj] of puzzle.ias) removeIA(obj);
+  puzzle.dispose?.(); puzzle = null;
+}
+let rewardPage: THREE.Mesh | null = null;
+function spawnRewardPage() {
+  const idx = loopCtx().pageAvailable(); if (idx === null) return;
+  const m = new THREE.MeshStandardMaterial({ map: TX.pageTex(PAGES[idx], 700 + idx, idx + 1), roughness: 0.9, side: THREE.DoubleSide });
+  const pg = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.226), m);
+  pg.position.set(14.75, 0.755, 2.15); pg.rotation.set(-Math.PI / 2, 0, 0.4); pg.userData.inspectRot = new THREE.Euler(); pg.userData.pageIdx = idx;
+  loopRoot.add(pg); rewardPage = pg;
+  hitbox(pg, 0.2, 0.06, 0.26, 0, 0, 0);
+  addIA(pg, () => 'read page', () => inspectPage(pg)); rebuildTargets();
+  audio.rustle();
+}
+
+function genFloor(afterReset = false) {
+  clearPuzzle();
+  if (rewardPage) { removeIA(rewardPage); loopRoot.remove(rewardPage); rewardPage = null; }
+  hideFig();
+  const final = LS.count >= GOAL;
+  LS.mode = final ? 'final' : PUZZLE_AT.includes(LS.count) && !LS.solvedAt.includes(LS.count) ? 'puzzle' : 'normal';
+  let anomaly: string | null = null;
+  if (LS.mode === 'normal' && !LS.first && R() < 0.55) {
+    const pool = LW.anomalies.map((a) => a.id).filter((id) => !LS.recent.includes(id));
+    anomaly = pool[Math.floor(R() * pool.length)];
+    LS.recent.push(anomaly); if (LS.recent.length > 10) LS.recent.shift();
+  }
+  LW.setFloor(loopCtx(), LS.count, anomaly, muralMsg(afterReset), LS.mode);
+  if (LS.mode === 'puzzle') {
+    const kinds = PUZZLE_KINDS.filter((k) => !LS.solvedKinds.includes(k));
+    const kind = (kinds.length ? kinds : [...PUZZLE_KINDS])[Math.floor(R() * (kinds.length || PUZZLE_KINDS.length))];
+    puzzle = buildPuzzle(kind, LW, loopMats, loopCtx(), () => {
+      LS.solvedAt.push(LS.count); LS.solvedKinds.push(kind);
+      LW.setGate(false); audio.clunk(audio.panner(V(OX + 21, 1, 10.6)), 0.8); audio.creak(audio.panner(V(OX + 21, 1, 10.6)), 1.4, 0.15, 70);
+      spawnRewardPage(); persist();
+    });
+    for (const [obj, pr, ac] of puzzle.ias) addIA(obj, pr, ac);
+    rebuildTargets();
+  }
+  if (LS.mode === 'final' && RUN.pages.length >= 7) LW.showMara();
+  LS.scare = { ...rollScare(R, LS.tension), done: false };
+  if (LS.mode !== 'normal') LS.scare.kind = 'none';
+  LS.first = false;
+  shadowsDirty = true;
+}
+
+function placeAtStart() {
+  player.pos.set(START.x + OX, 0, START.z); player.vel.set(0, 0, 0);
+  player.yaw = player.tYaw = START.yaw; player.pitch = player.tPitch = 0;
+}
+function persist() {
+  writeSave({ v: 2, seed, code: CODE, act: 'loop', count: LS.count, solved: LS.solvedKinds, pages: RUN.pages, phone: LS.phone, battery: S.battery, hasUV: S.inv.uv, prologuePages: [] });
+  (window as any).__solvedAt = LS.solvedAt;
+  saveMeta();
+}
+
+function enterLoop() {
+  act = 'loop';
+  proRoot.visible = false; loopRoot.visible = true;
+  FL.moonInt.value = 0; FL.warmInt.value = 0; S.uv = false;
+  if (!loopBuzz.length && audio.ready) LW.lights.forEach((l) => loopBuzz.push(audio.addBuzz(l.pos)));
+  audio.setRadio(0, 0.1);
+  registerLoopIAs();
+  placeAtStart();
+  genFloor();
+  rebuildTargets();
+  persist();
+}
+function enterLoopFromPrologue() {
+  LS.transitioning = true; S.fadeTarget = 1; S.fadeSpeed = 0.7;
+  audio.stairs(14); audio.setAmbience(0.2, 2);
+  later(2.4, () => {
+    enterLoop(); LS.transitioning = false;
+    S.fadeTarget = 0; S.fadeSpeed = 0.5; audio.setAmbience(1, 3);
+    hint('If anything here is wrong, go back DOWN.  If nothing is wrong, go UP.');
+    later(9, () => hint(''));
+  });
+}
+
+function transition(dir: 'up' | 'down') {
+  if (LS.transitioning) return;
+  LS.transitioning = true;
+  const wasAnom = !!LW.activeId;
+  S.fadeTarget = 1; S.fadeSpeed = 3.2;
+  audio.stairs(dir === 'up' ? 6 : 5);
+  later(0.9, () => {
+    let reset = false;
+    if (LS.mode === 'final') { if (dir === 'up') { LS.transitioning = false; ending('day1'); return; } }
+    else if (LS.mode === 'puzzle') { if (dir === 'up') LS.count++; }
+    else if ((dir === 'down') === wasAnom) { LS.count++; meta.floorsWalked++; RUN.floors++; LS.tension = Math.min(1, LS.tension + 0.12); }
+    else if (LS.count > 0) { LS.count = 0; meta.resets++; RUN.resets++; reset = true; audio.glitch(); }
+    genFloor(reset);
+    placeAtStart();
+    persist();
+    later(0.25, () => { S.fadeTarget = 0; S.fadeSpeed = 1.6; LS.transitioning = false; toast(LS.mode === 'final' ? 'the top' : `floor ${LS.count}`, 2.5); });
+    if (LS.count === 3 && !meta.crashShown && !TEST) { meta.crashShown = true; saveMeta(); later(1.6, fakeCrash); }
+  });
+}
+
+function fireScare(kind: ScareKind) {
+  const p = player.pos; camera.getWorldDirection(fwd);
+  const behind = V(p.x - fwd.x * 3, 1.4, p.z - fwd.z * 3);
+  if (kind === 'lightsFail') { audio.pop(audio.panner(V(OX + 13, 2.8, 6))); LW.lights.forEach((l) => (l.target = 0)); later(2.6 + R() * 1.5, () => LW.lights.forEach((l, i) => later(i * 0.25, () => { l.target = LW.activeId === 'fixtureGone' && i === 1 ? 0 : 1; l.flick = 0.4; }))); S.danger = Math.max(S.danger, 0.4); }
+  else if (kind === 'slamBehind') { audio.slam(audio.panner(behind), 0.8); S.fx.shake = 0.2; S.danger = Math.max(S.danger, 0.5); }
+  else if (kind === 'runBehind') { audio.runSteps(audio.panner(behind, audio.sfx, 1, 1.2), 9); later(2.6, () => audio.breath(audio.panner(V(p.x - fwd.x * 0.6, 1.6, p.z - fwd.z * 0.6), audio.sfx, 0.5, 2), 1, 0.3)); S.danger = Math.max(S.danger, 0.6); }
+  else if (kind === 'whisper') { const s2 = R() < 0.5 ? 1 : -1; audio.whisper(audio.panner(V(p.x - fwd.z * 0.35 * s2, 1.62, p.z + fwd.x * 0.35 * s2), audio.sfx, 0.4, 2), 1.8, 0.4); S.danger = Math.max(S.danger, 0.35); }
+  else if (kind === 'knock') { const ds = Object.values(LW.doors).filter((x) => x !== LW.doors.P); const dd = ds[Math.floor(R() * ds.length)]; audio.knock(audio.panner(dd.center), 3, 0.5); [0, 0.5, 1.0].forEach((t) => later(t, () => (dd.jolt = 0.03))); S.danger = Math.max(S.danger, 0.4); }
+  else if (kind === 'breathBehind') { audio.breath(audio.panner(V(p.x - fwd.x * 1.1, 1.6, p.z - fwd.z * 1.1), audio.sfx, 0.5, 2), 2, 0.35); LS.breathArmed = 2.4; S.danger = Math.max(S.danger, 0.5); }
+}
+
+let lastInput = 0;
+function loopDirector(dt: number) {
+  const lp = loopPos();
+  LW.update(dt, time);
+  LW.lights.forEach((l, i) => { if (loopBuzz[i]) loopBuzz[i].gain.value = l.light.intensity / 22 * 0.03; });
+  LS.tension = Math.max(0, LS.tension - dt * 0.004);
+  if (!LS.transitioning && S.mode === 'play') {
+    if (lp.x < 1.85) transition('down');
+    else if (lp.z > 11.35) transition('up');
+  }
+  if (LS.scare.kind !== 'none' && !LS.scare.done && lp.x > LS.scare.atX && lp.z < 7.5) { LS.scare.done = true; fireScare(LS.scare.kind); }
+  if (LS.breathArmed > 0) {
+    LS.breathArmed -= dt;
+    if (lookBackNow) {
+      LS.breathArmed = 0; camera.getWorldDirection(fwd);
+      const fx = player.pos.x + fwd.x * 1.0, fz = THREE.MathUtils.clamp(player.pos.z + fwd.z * 1.0, 5.3, 6.7);
+      placeFig(fx, fz, Math.atan2(player.pos.x - fx, player.pos.z - fz)); shock(1); later(0.4, hideFig);
+    }
+  }
+  // the count forgets those who stop
+  const idle = time - lastInput;
+  if (S.mode === 'play' && !S.flashOn && LS.mode !== 'final' && idle > 60) {
+    const k = Math.min(1, (idle - 60) / 60);
+    audio.setAmbience(1 - k * 0.9, 0.2); LW.lights.forEach((l) => (l.light.intensity *= 1 - k * 0.8));
+    if (idle > 120) ending('unseen');
+  }
+  if (LS.mode === 'final' && LW.mara.visible) {
+    const l = lookDot(V(OX + 21, 1.5, 9));
+    if (l.dist < 6 && R() < dt * 0.3) audio.whisper(audio.panner(V(OX + 21, 1.6, 9), audio.sfx, 0.6, 1.5), 1.2, 0.2);
+  }
+}
+
+// ============================== endings ==============================
+const ENDING_TEXT: Record<string, [string, string]> = {
+  day1: ['Day 1.', 'You walked out into the morning. Somewhere behind you, she starts a new count.'],
+  day1left: ['Day 1.', 'You walked past her and out into the morning. She did not stop counting. She never will.'],
+  two: ['Two.', 'You said her number out loud. The building let go of both of you.'],
+  stay: ['Count With Me.', 'You answered three times. Now the floors are yours to keep still.'],
+  unseen: ['Unseen.', 'You stopped, in the dark, long enough. The count forgot you. So did everyone else.'],
+};
+function ending(id: string) {
+  if (S.mode === 'end') return;
+  const key = id === 'day1' && RUN.pages.length >= 7 ? 'day1left' : id;
+  S.mode = 'end'; setPrompt(''); hint('');
+  if (!meta.endings.includes(id)) meta.endings.push(id);
+  meta.runs++; saveMeta(); clearSave();
+  const white = id === 'day1' || id === 'two';
+  post.u.fadeColor.value.setRGB(white ? 1 : 0, white ? 0.93 : 0, white ? 0.82 : 0); S.fadeTarget = 1; S.fadeSpeed = white ? 0.45 : 0.3;
+  if (id === 'stay' || id === 'unseen') audio.whisper(audio.sfx, 3, 0.3);
+  audio.setAmbience(0, 4);
+  later(white ? 3.2 : 3.6, () => post.u.fadeColor.value.setRGB(0, 0, 0));
+  later(4.4, () => {
+    document.exitPointerLock?.();
+    const [t, sub] = ENDING_TEXT[key];
+    $('endTitle').textContent = t; $('endSub').textContent = sub;
+    const runSec = meta.seconds - RUN.startSec;
+    $('endStats').innerHTML = [
+      ['time', fmtTime(runSec)], ['floors', String(RUN.floors)], ['wrong turns', String(RUN.resets)], ['looked back', String(RUN.looks)], ['pages', `${RUN.pages.length}/7`],
+    ].map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
+    $('endGallery').innerHTML = ENDINGS.map((e) => `<div class="${meta.endings.includes(e.id) ? 'got' : ''}">${meta.endings.includes(e.id) ? e.name : '?'}<small>${meta.endings.includes(e.id) ? '' : e.hint}</small></div>`).join('');
+    $('end').hidden = false;
+  });
+}
+
+// ============================== fake crash (in-game) ==============================
+function fakeCrash() {
+  const el = $('crash'); el.hidden = false; el.classList.remove('glitch');
+  $('crashMsg').textContent = 'Tally is not responding.';
+  S.paused = true; audio.ctx.suspend();
+  setTimeout(() => { el.classList.add('glitch'); audio.ctx.resume(); audio.glitch(); $('crashMsg').textContent = 'don\'t leave. not yet. — M'; }, 3600);
+  setTimeout(() => { el.hidden = true; S.paused = false; }, 5600);
+}
+
 // ============================== input ==============================
 const keys = new Set<string>();
 let locked = false, lockOK = true, dragging = false;
@@ -402,7 +715,7 @@ const SENS = 0.0022;
 addEventListener('keydown', (e) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
   if (e.repeat) { keys.add(e.code); return; }
-  keys.add(e.code);
+  keys.add(e.code); lastInput = time;
   if (S.mode === 'title' || S.paused) return;
   if (S.mode === 'lock') {
     if (e.code === 'KeyA' || e.code === 'ArrowLeft') { S.lockSel = (S.lockSel + 2) % 3; highlightDial(); audio.click(audio.sfx, 0.08); }
@@ -418,7 +731,7 @@ addEventListener('keydown', (e) => {
     else if (S.mode === 'play' && current) current.act();
   }
   if (e.code === 'KeyF' && (S.mode === 'play' || S.mode === 'inspect')) { S.flashOn = !S.flashOn; audio.click(audio.sfx, 0.35); S.hintedF = true; if (hintEl.textContent?.startsWith('F')) hint(''); }
-  if (e.code === 'KeyQ' && S.inv.uv && S.mode === 'play') { S.uv = !S.uv; audio.click(audio.sfx, 0.3); audio.tone(audio.sfx, 'sine', S.uv ? 900 : 600, S.uv ? 1200 : 400, audio.now, 0.08, 0.04); }
+  if (e.code === 'KeyQ' && (S.inv.uv || act === 'loop') && S.mode === 'play') { S.uv = !S.uv; audio.click(audio.sfx, 0.3); audio.tone(audio.sfx, 'sine', S.uv ? 900 : 600, S.uv ? 1200 : 400, audio.now, 0.08, 0.04); }
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
@@ -432,9 +745,9 @@ addEventListener('mouseup', () => (dragging = false));
 addEventListener('mousemove', (e) => {
   if (S.mode === 'title' || S.paused) return;
   if (!locked && !(dragging && !lockOK) && !(dragging && S.mode === 'inspect')) return;
-  const dx = e.movementX || 0, dy = e.movementY || 0;
+  const dx = e.movementX || 0, dy = e.movementY || 0; if (Math.abs(dx) + Math.abs(dy) > 2) lastInput = time;
   if (S.mode === 'inspect') { inspectPivot.rotation.y += dx * 0.008; inspectPivot.rotation.x += dy * 0.008; }
-  else if (S.mode === 'play') player.look(dx * SENS, dy * SENS);
+  else if (S.mode === 'play') player.look(dx * SENS * settings.sens, dy * SENS * settings.sens);
 });
 addEventListener('wheel', (e) => { if (S.mode === 'inspect' && I) { I.dist = THREE.MathUtils.clamp(I.dist + e.deltaY * 0.0003, 0.16, 0.6); } else if (S.mode === 'lock') turnDial(e.deltaY < 0 ? 1 : -1); }, { passive: true });
 
@@ -447,14 +760,40 @@ document.addEventListener('pointerlockchange', () => {
   else if (S.mode !== 'title' && S.mode !== 'end') setPaused(true);
 });
 document.addEventListener('pointerlockerror', () => { lockOK = false; });
-function setPaused(p: boolean) { S.paused = p; $('pause').hidden = !p; if (audio.ready) (p ? audio.ctx.suspend() : audio.ctx.resume()); }
-$('pause').addEventListener('click', () => { setPaused(false); requestLock(); });
+function setPaused(p: boolean) {
+  S.paused = p; $('pause').hidden = !p; if (audio.ready) (p ? audio.ctx.suspend() : audio.ctx.resume());
+  if (p) renderJournal();
+}
+function renderJournal() {
+  $('journal').innerHTML = RUN.pages.length
+    ? [...RUN.pages].sort((a, b) => a - b).map((i) => `<p><b>${i + 1}</b>${PAGES[i].join(' ')}</p>`).join('')
+    : '<p class="empty">No pages yet. Seven are hidden: three in the apartment, four further up.</p>';
+  $('pagesCount').textContent = `${RUN.pages.length} / 7`;
+}
+$('resume').addEventListener('click', () => { setPaused(false); requestLock(); });
+$('toTitle').addEventListener('click', () => location.reload());
+$('quitGame').hidden = !(window as any).tallyHost?.quit;
+$('quitGame').addEventListener('click', () => (window as any).tallyHost?.quit());
+const sensEl = $('sens') as HTMLInputElement, volEl = $('vol') as HTMLInputElement;
+sensEl.value = String(settings.sens); volEl.value = String(settings.vol);
+sensEl.addEventListener('input', () => { settings.sens = +sensEl.value; saveSettings(); });
+volEl.addEventListener('input', () => { settings.vol = +volEl.value; saveSettings(); if (audio.ready) audio.master.gain.value = settings.vol; });
 $('again').addEventListener('click', () => location.reload());
+$('endTitleBtn').addEventListener('click', () => location.reload());
 
 // ============================== start ==============================
+function beginAudio() { audio.init(); audio.master.gain.value = settings.vol; initAudioNodes(); }
+$('cont').addEventListener('click', () => {
+  const sv = loadSave(); if (!sv) return;
+  beginAudio(); $('title').hidden = true;
+  RUN.pages = [...sv.pages]; LS.count = sv.count; LS.solvedKinds = [...sv.solved]; LS.phone = sv.phone; S.battery = Math.max(40, sv.battery); S.inv.uv = true; S.flashOn = true;
+  LS.solvedAt = ((window as any).__solvedAtSaved as number[]) || PUZZLE_AT.filter((c) => c < sv.count);
+  LS.first = false; RUN.startSec = meta.seconds;
+  S.mode = 'play'; enterLoop(); S.fadeTarget = 0; S.fadeSpeed = 0.5; requestLock();
+});
 $('start').addEventListener('click', () => {
-  audio.init(); initAudioNodes();
-  $('title').hidden = true;
+  beginAudio(); clearSave();
+  $('title').hidden = true; RUN.startSec = meta.seconds;
   S.mode = 'play'; S.fadeTarget = 0; S.fadeSpeed = 0.35;
   requestLock();
   later(6, () => { if (!S.hintedF && !S.flashOn) hint('F  flashlight'); });
@@ -465,6 +804,7 @@ $('start').addEventListener('click', () => {
 let current: IA | null = null;
 const ray = new THREE.Raycaster(); ray.far = 2.2;
 let shadowsDirty = true;
+const yawHist: [number, number][] = []; let lookBackNow = false, lookCool = 0, metaTick = 0;
 let nearDist = 9, nearSmooth = 1;
 const lockTarget = V(), lockQ = new THREE.Quaternion(), desiredQ = new THREE.Quaternion(), desiredP = V(), eul = new THREE.Euler(0, 0, 0, 'YXZ');
 let time = 0;
@@ -483,7 +823,7 @@ function updateFlashlight(dt: number) {
   }
   f *= 0.97 + Math.sin(time * 31) * 0.015 + Math.sin(time * 7.3) * 0.015;
   const base = S.uv ? 30 : 44;
-  const near = S.mode === 'lock' ? 0.05 : THREE.MathUtils.clamp(Math.pow(nearDist / 2.6, 2), 0.03, 1);
+  const near = S.mode === 'lock' ? 0.05 : THREE.MathUtils.clamp(Math.pow(nearDist / 3.0, 2.2), 0.02, 1);
   nearSmooth += (near - nearSmooth) * Math.min(1, dt * 8);
   const inten = on ? base * f * nearSmooth : 0;
   flash.intensity = inten;
@@ -511,6 +851,7 @@ function updateFlashlight(dt: number) {
 }
 
 function updateLights(dt: number) {
+  if (act === 'loop') { const doorsMovingL = Object.values(LW.doors).some((d) => d.moving); if (doorsMovingL || shadowsDirty || FG.mode !== 'hidden') { LW.lights.forEach((l) => (l.light.shadow.needsUpdate = true)); shadowsDirty = false; } return; }
   for (const h of L.lights.hall) {
     if (!S.power) h.target = 0;
     if (h.target > h.level) h.level = Math.min(h.target, h.level + dt * 2); else h.level = h.target;
@@ -528,8 +869,8 @@ function updateLights(dt: number) {
     (L.lights.bulbMesh.material as THREE.MeshStandardMaterial).emissiveIntensity = 3 * fl;
   }
   // static shadow maps only redraw when something moved
-  const doorsMoving = Object.values(L.doors).some((d) => d.moving);
-  if (doorsMoving || shadowsDirty || FG.mode === 'walk' || FG.mode === 'lunge') {
+  const doorsMoving = Object.values(L.doors).some((d) => d.moving) || (LW && Object.values(LW.doors).some((d) => d.moving));
+  if (act === 'prologue' && (doorsMoving || shadowsDirty || FG.mode === 'walk' || FG.mode === 'lunge')) {
     for (const h of L.lights.hall) h.light.shadow.needsUpdate = true;
     L.lights.moon.shadow.needsUpdate = true; shadowsDirty = false;
   }
@@ -601,7 +942,19 @@ function updateCamera(dt: number) {
 
 function updatePeek(dt: number) {
   peekT += dt;
-  if (S.peeks === 1) {
+  if (S.peeks === 1 && VAR.peek === 'beside') {
+    if (peekT > 3.2) {
+      endPeek(false);
+      // nothing in the keyhole. Nothing in front of you. Something beside you.
+      updateCamera(0); camera.getWorldDirection(fwd);
+      const side = R() < 0.5 ? 1 : -1;
+      const bx = player.pos.x + fwd.x * 0.6 - fwd.z * 0.55 * side, bz = THREE.MathUtils.clamp(player.pos.z + fwd.z * 0.6 + fwd.x * 0.55 * side, 8.3, 9.7);
+      placeFig(bx, bz, Math.atan2(player.pos.x - bx, player.pos.z - bz));
+      audio.breath(audio.panner(V(bx, 1.6, bz), audio.sfx, 0.5, 1.5), 1, 0.35);
+      later(0.9, () => { shock(1); L.obj.chairC.rotation.y = Math.PI; });
+      later(1.3, hideFig);
+    }
+  } else if (S.peeks === 1) {
     if (peekT > 3.1 && !L.obj.eye.visible) {
       const e = L.obj.eye; camera.getWorldDirection(fwd);
       e.position.copy(camera.position).addScaledVector(fwd, 0.13); e.lookAt(camera.position); e.visible = true;
@@ -616,23 +969,32 @@ function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (!L) return;
   if (S.paused) { post.composer.render(dt); return; }
-  step(dt);
-  post.composer.render(dt);
+  if (!(TEST && (window as any).__manual)) step(dt);
+  if (!(TEST && (window as any).__noRender)) post.composer.render(dt);
 }
 function step(dt: number) {
   time += dt; FL.time.value = time;
   for (let i = timers.length - 1; i >= 0; i--) { timers[i].t -= dt; if (timers[i].t <= 0) { const f = timers[i].fn; timers.splice(i, 1); f(); } }
 
   const canMove = S.mode === 'play';
-  const extra: Box2[] = [...L.colliders];
-  for (const d of Object.values(L.doors)) if (d.blocking) extra.push(d.collider);
+  const extra: Box2[] = act === 'loop' ? [...LW.colliders] : [...L.colliders];
+  for (const d of Object.values(act === 'loop' ? LW.doors : L.doors)) if (d.blocking) extra.push(d.collider);
+  if (act === 'loop' && LW.gateClosed) extra.push(LW.gateCollider);
   const k = (c: string) => keys.has(c);
   if (S.mode === 'play' && !lockOK) { const t = dt * 1.8; if (k('ArrowLeft')) player.look(-t, 0); if (k('ArrowRight')) player.look(t, 0); if (k('ArrowUp')) player.look(0, -t); if (k('ArrowDown')) player.look(0, t); }
   player.update(dt, { f: k('KeyW'), b: k('KeyS'), l: k('KeyA'), r: k('KeyD'), sprint: k('ShiftLeft') || k('ShiftRight'), crouch: k('KeyC') || k('ControlLeft') }, extra, !canMove);
   if (S.mode === 'peek') updatePeek(dt);
   if (I) inspectPivot.position.z += (-I.dist - inspectPivot.position.z) * Math.min(1, dt * 10);
-  if (S.mode !== 'title') director(dt);
-  updateProps(dt);
+  if (S.mode !== 'title' && act === 'prologue') director(dt);
+  if (S.mode !== 'title' && act === 'loop') loopDirector(dt);
+  if (puzzle?.update) puzzle.update(dt, time);
+  if (act === 'prologue') updateProps(dt);
+  // the building watches: look-backs, time
+  yawHist.push([time, player.yaw]); while (yawHist.length && yawHist[0][0] < time - 0.7) yawHist.shift();
+  lookBackNow = false; lookCool -= dt;
+  if (S.mode === 'play' && lookCool <= 0 && yawHist.length > 2 && Math.abs(player.yaw - yawHist[0][1]) > 2.3) { lookBackNow = true; lookCool = 1.5; meta.lookBacks++; RUN.looks++; }
+  if (S.mode === 'play' && !S.paused) { meta.seconds += dt; metaTick += dt; if (metaTick > 10) { metaTick = 0; saveMeta(); } }
+  if (player.speed > 0.2) lastInput = Math.max(lastInput, time - 0.0);
   updateFig(dt);
   updateCamera(dt);
   updateFlashlight(dt);
@@ -666,7 +1028,11 @@ async function load() {
     ['ceil', TX.ceiling], ['door', TX.doorPaint], ['metal', TX.rustyMetal], ['fab', TX.fabric],
   ];
   for (let i = 0; i < steps.length; i++) { pct.textContent = Math.round((i / (steps.length + 1)) * 100) + '%'; await TX.tick(); T[steps[i][0]] = steps[i][1](); }
-  L = buildLevel(scene, T);
+  L = buildLevel(proRoot, T, { code: CODE, pageSpots: PAGE_SPOTS });
+  loopMats = makeMaterials(T);
+  LW = buildLoop(loopRoot, loopMats);
+  loopRoot.add(new THREE.HemisphereLight(0x2c333c, 0x0a0908, 0.05));
+  player.wallFn = (x, z) => (x >= OX - 2 ? loopCell(x - OX, z) === '#' : isWall(x, z));
   player.pos.set(L.spawn.x, 0, L.spawn.z); player.yaw = player.tYaw = L.spawn.yaw;
   player.onStep = (vol) => {
     const c = cellAt(Math.floor(player.pos.x), Math.floor(player.pos.z));
@@ -686,6 +1052,24 @@ async function load() {
   updateCamera(0); updateFlashlight(0.016);
   renderer.compile(scene, camera);
   $('load').hidden = true; $('start').hidden = false;
+  setupTitle();
   frame();
 }
+function setupTitle() {
+  const sv = loadSave();
+  ($('cont') as HTMLButtonElement).hidden = !sv;
+  if (sv) $('cont').textContent = `Continue · floor ${sv.count}`;
+  $('sub').textContent = meta.endings.length >= 3 ? `She has counted you ${meta.sessions} times. She is not tired.`
+    : meta.endings.length ? 'You came back. She noticed.'
+    : meta.sessions > 1 ? 'Back again? Then keep count.' : 'Your sister has been counting. You came back for her.';
+  $('gallery').innerHTML = ENDINGS.map((e) => `<div class="${meta.endings.includes(e.id) ? 'got' : ''}">${meta.endings.includes(e.id) ? e.name : '?'}<small>${meta.endings.includes(e.id) ? 'found' : e.hint}</small></div>`).join('');
+  if (meta.sessions > 1) $('statline').textContent = `${fmtTime(meta.seconds)} inside · ${meta.floorsWalked} floors · looked back ${meta.lookBacks} times · ${meta.endings.length}/4 endings`;
+}
 load();
+if (TEST) (window as any).__tally = {
+  advance: (sec: number) => { for (let i = 0; i < sec * 60; i++) step(1 / 60); }, step,
+  S, LS, RUN, CODE, VAR, meta, player, loopCtx, buildPuzzle, get loopMats() { return loopMats; }, camera, fig, placeFig, peek, enterLock, turnDial, powerOn, takeUV, playTape, transition, enterLoop, genFloor, ending,
+  get L() { return L; }, get LW() { return LW; }, get puzzle() { return puzzle; }, get act() { return act; }, IAs,
+  hits: () => { ray.setFromCamera(new THREE.Vector2(0, 0), camera); return ray.intersectObjects(rayTargets, true).map((h) => `${h.object.type}:${h.distance.toFixed(2)}:${!!h.object.userData.ia}`); },
+  prompt: () => $('prompt').textContent,
+};

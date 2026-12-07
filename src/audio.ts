@@ -258,27 +258,74 @@ export class GameAudio {
     this.tone(this.master, 'sine', 70, 28, t, 1.2, 0.9 * vol, 0.004);
   }
   /** Cassette: hiss, the triangle's three chimes (twice), then a whisper. Returns duration. */
-  tape(dest: AudioNode) {
+  tape(dest: AudioNode, count = 3) {
     const c = this.ctx, t = this.now;
     this.click(dest, 0.4);
-    this.noise(dest, t + 0.2, 10, 0.03, 'highpass', 3500, 0.7, 0.3);
-    this.noise(dest, t + 0.2, 10, 0.05, 'lowpass', 180, 1, 0.3, this.brown);
-    const wow = c.createOscillator(); wow.frequency.value = 0.8; const wg = c.createGain(); wg.gain.value = 9; wow.connect(wg); wow.start(t); wow.stop(t + 11);
-    const notes = [659.3, 587.3, 523.3];
-    for (const base of [1.6, 5.0]) notes.forEach((f, i) => {
-      const o = this.tone(dest, 'triangle', f, f * 0.995, t + base + i * 0.85, 1.4, 0.18, 0.01);
+    this.noise(dest, t + 0.2, 4 + count * 1.8, 0.03, 'highpass', 3500, 0.7, 0.3);
+    this.noise(dest, t + 0.2, 4 + count * 1.8, 0.05, 'lowpass', 180, 1, 0.3, this.brown);
+    const wow = c.createOscillator(); wow.frequency.value = 0.8; const wg = c.createGain(); wg.gain.value = 9; wow.connect(wg); wow.start(t); wow.stop(t + 30);
+    const gap = count > 5 ? 0.55 : 0.8, span = count * gap + 1.2;
+    for (const base of [1.6, 1.6 + span]) for (let i = 0; i < count; i++) {
+      const f = 587.3;
+      const o = this.tone(dest, 'triangle', f, f * 0.995, t + base + i * gap, 1.2, 0.18, 0.01);
       wg.connect(o.detune);
-      this.tone(dest, 'sine', f * 2.01, f * 2, t + base + i * 0.85, 0.9, 0.05, 0.01);
-    });
-    for (const [fr, q] of [[700, 9], [1150, 10], [2400, 12]] as const) {
-      const n = this.noise(dest, t + 8.0, 2.2, 0.0001, 'bandpass', fr, q, 0.05);
-      n.g.gain.cancelScheduledValues(t);
-      n.g.gain.setValueAtTime(0.0001, t + 8.0);
-      for (let k = 0; k < 10; k++) n.g.gain.linearRampToValueAtTime(Math.random() * 0.35, t + 8.0 + k * 0.2);
-      n.g.gain.linearRampToValueAtTime(0.0001, t + 10.2);
+      this.tone(dest, 'sine', f * 2.01, f * 2, t + base + i * gap, 0.8, 0.05, 0.01);
     }
-    setTimeout(() => this.click(dest, 0.4), 10500);
-    return 10.6;
+    const wEnd = 1.6 + span * 2 + 0.4;
+    for (const [fr, q] of [[700, 9], [1150, 10], [2400, 12]] as const) {
+      const n = this.noise(dest, t + wEnd, 2.2, 0.0001, 'bandpass', fr, q, 0.05);
+      n.g.gain.cancelScheduledValues(t);
+      n.g.gain.setValueAtTime(0.0001, t + wEnd);
+      for (let k = 0; k < 10; k++) n.g.gain.linearRampToValueAtTime(Math.random() * 0.35, t + wEnd + k * 0.2);
+      n.g.gain.linearRampToValueAtTime(0.0001, t + wEnd + 2.2);
+    }
+    setTimeout(() => this.click(dest, 0.4), (wEnd + 2.5) * 1000);
+    return wEnd + 2.6;
+  }
+
+  // ---------- v2 ----------
+  ring(dest: AudioNode, secs = 2) {
+    const t = this.now;
+    for (let k = 0; k < secs / 3; k++) for (let i = 0; i < 2; i++) {
+      const tt = t + k * 3 + i * 0.45;
+      const o = this.ctx.createOscillator(); o.type = 'square'; o.frequency.value = 440;
+      const lfo = this.ctx.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 20; const lg = this.ctx.createGain(); lg.gain.value = 0.5;
+      const g = this.ctx.createGain(); g.gain.value = 0;
+      const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1800; f.Q.value = 2;
+      lfo.connect(lg).connect(g.gain);
+      g.gain.setValueAtTime(0.0, tt); g.gain.linearRampToValueAtTime(0.15, tt + 0.01); g.gain.setValueAtTime(0.15, tt + 0.38); g.gain.linearRampToValueAtTime(0, tt + 0.4);
+      o.connect(f).connect(g).connect(dest); o.start(tt); lfo.start(tt); o.stop(tt + 0.42); lfo.stop(tt + 0.42);
+    }
+  }
+  whisper(dest: AudioNode, dur = 1.6, vol = 0.3) {
+    const t = this.now;
+    for (const [fr, q] of [[900, 6], [1500, 8], [2600, 9]] as const) {
+      const n = this.noise(dest, t, dur, 0.0001, 'bandpass', fr * (0.9 + Math.random() * 0.2), q, 0.05);
+      n.g.gain.cancelScheduledValues(t); n.g.gain.setValueAtTime(0.0001, t);
+      for (let k = 0; k < dur * 6; k++) n.g.gain.linearRampToValueAtTime(Math.random() * vol, t + k / 6);
+      n.g.gain.linearRampToValueAtTime(0.0001, t + dur);
+    }
+  }
+  breath(dest: AudioNode, n = 3, vol = 0.25) {
+    const t = this.now;
+    for (let i = 0; i < n; i++) { this.noise(dest, t + i * 1.4, 0.7, vol, 'bandpass', 700, 1.2, 0.3, this.white, 0.7); this.noise(dest, t + i * 1.4 + 0.75, 0.55, vol * 0.7, 'bandpass', 500, 1.2, 0.2, this.white, 0.6); }
+  }
+  runSteps(dest: AudioNode, n = 8) {
+    const t = this.now;
+    for (let i = 0; i < n; i++) { const tt = t + i * 0.28; const v = 0.15 + (i / n) * 0.6; this.noise(dest, tt, 0.08, v * 0.4, 'lowpass', 500, 1, 0.003, this.brown); this.tone(dest, 'sine', 90, 50, tt, 0.1, v * 0.5); }
+  }
+  stairs(n = 10) { const t = this.now; for (let i = 0; i < n; i++) { const tt = t + i * 0.32; this.noise(this.sfx, tt, 0.09, 0.12, 'bandpass', 1300, 1.2, 0.003); this.tone(this.sfx, 'sine', 110, 70, tt, 0.08, 0.12); } }
+  note(dest: AudioNode, f: number, vol = 0.25, dur = 1.2) { const t = this.now; this.tone(dest, 'triangle', f, f, t, dur, vol, 0.004); this.tone(dest, 'sine', f * 3.01, f * 3, t, dur * 0.4, vol * 0.25, 0.004); }
+  buzz(dest: AudioNode = this.sfx) { const t = this.now; this.tone(dest, 'sawtooth', 90, 88, t, 0.45, 0.25, 0.005); }
+  chime(dest: AudioNode = this.sfx) { const t = this.now; [784, 988, 1175].forEach((f, i) => this.tone(dest, 'sine', f, f, t + i * 0.12, 1.6, 0.18, 0.005)); }
+  glitch() { const t = this.now; for (let i = 0; i < 12; i++) this.tone(this.master, 'square', 200 + Math.random() * 2000, 100 + Math.random() * 300, t + i * 0.04, 0.05, 0.12, 0.001); this.noise(this.master, t, 0.5, 0.3, 'highpass', 500, 0.5, 0.002); }
+  /** continuous radio voice/melody source; returns gain to drive by proximity to station */
+  radioStation(dest: AudioNode) {
+    const g = this.ctx.createGain(); g.gain.value = 0; g.connect(dest);
+    const notes = [392, 440, 523.3, 440, 392, 349.2, 392];
+    let i = 0;
+    const id = window.setInterval(() => { if (!this.ready) return; const f = notes[i++ % notes.length]; this.tone(g, 'sine', f, f, this.now, 0.7, 0.5, 0.01); }, 700);
+    return { g, stop: () => { clearInterval(id); g.disconnect(); } };
   }
   battery() { this.click(this.sfx, 0.3); this.tone(this.sfx, 'triangle', 700, 500, this.now + 0.08, 0.06, 0.1); }
   dawn() {

@@ -4,8 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tally</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Reenie+Beanie&family=Special+Elite&family=Spectral:ital,wght@0,300;1,300&display=swap">
 <style>
 /* VOICE: hushed, clinical dread. IDEA: a dead apartment block at night, seen through one flashlight.
    PICTURE: the game canvas itself, locked 1920x1080, letterboxed in black.
@@ -40,6 +38,35 @@ button:hover,button:focus-visible{background:rgba(233,226,211,.08);border-color:
 #pause small{font-size:26px;opacity:.45;margin-top:18px}
 #end h2{font:italic 300 150px Spectral,Georgia,serif;margin:0 0 30px}
 #end p{font:italic 300 40px Spectral,Georgia,serif;opacity:.6;margin:0 0 70px}
+
+.row{display:flex;gap:22px;justify-content:center}
+#cont{border-color:#e9e2d3}
+.gallery{display:flex;gap:18px;justify-content:center;margin-top:46px}
+.gallery div{width:230px;padding:14px 10px;border:1px solid rgba(233,226,211,.22);border-radius:4px;font:italic 300 30px Spectral,Georgia,serif;opacity:.5;min-height:96px}
+.gallery div.got{opacity:.95;border-color:rgba(233,226,211,.6)}
+.gallery small{display:block;font:15px system-ui,sans-serif;opacity:.7;margin-top:8px;line-height:1.35}
+.statline{margin-top:20px;font-size:22px;opacity:.35}
+#pause{cursor:default}
+.panel{display:grid;grid-template-columns:420px 640px;gap:60px;text-align:left}
+.panel h3{font:italic 300 54px Spectral,Georgia,serif;margin:0 0 26px}
+.panel label{display:block;font-size:24px;opacity:.7;margin:22px 0 8px}
+.panel input[type=range]{width:100%;accent-color:#e9e2d3;height:30px}
+.panel .btns{display:flex;flex-direction:column;gap:16px;margin-top:40px}
+.panel button{font-size:26px;padding:12px 30px}
+#journal{max-height:640px;overflow:auto;font:34px "Reenie Beanie",cursive;line-height:1.25;padding-right:12px}
+#journal p{margin:0 0 22px}#journal b{font:600 20px system-ui;opacity:.5;margin-right:14px}
+#journal .empty{font:22px system-ui,sans-serif;opacity:.5}
+#endStats{display:flex;gap:46px;justify-content:center;margin:-30px 0 40px}
+#endStats div{display:flex;flex-direction:column;align-items:center}
+#endStats b{font:300 54px Spectral,Georgia,serif}#endStats span{font-size:20px;opacity:.5}
+#crash{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.25)}
+#crash[hidden]{display:none}
+#crash .dlg{width:760px;background:#f0f0f0;color:#111;font:24px "Segoe UI",system-ui,sans-serif;border:1px solid #888;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+#crash .bar{background:#fff;padding:14px 20px;font-size:22px;border-bottom:1px solid #ddd}
+#crash .body{padding:34px 30px 20px}#crash .btn2{display:flex;gap:14px;justify-content:flex-end;padding:0 30px 26px}
+#crash .btn2 span{border:1px solid #999;padding:8px 26px;background:#e6e6e6}
+#crash.glitch .dlg{animation:gl .12s steps(2) infinite;background:#120808;color:#e9d3d3;border-color:#5a1a1a}
+@keyframes gl{0%{transform:translate(4px,-3px) skewX(3deg)}50%{transform:translate(-5px,2px) skewX(-4deg)}100%{transform:translate(2px,4px)}}
 </style>
 </head>
 <body>
@@ -48,16 +75,33 @@ button:hover,button:focus-visible{background:rgba(233,226,211,.08);border-color:
   <div id="hud"><div id="dot"></div><div id="prompt"></div><div id="inv"></div><div id="hint"></div></div>
   <div id="title" class="screen">
     <h1>Tally</h1>
-    <p class="sub">Your sister has been counting. You came back for her.</p>
+    <p class="sub" id="sub">Your sister has been counting. You came back for her.</p>
     <p id="load">Building the apartment block… <span id="pct">0%</span></p>
-    <button id="start" hidden>Enter</button>
+    <div class="row"><button id="cont" hidden>Continue</button><button id="start" hidden>New game</button></div>
     <div class="controls">
-      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Shift</kbd> run · <kbd>C</kbd> crouch · <kbd>F</kbd> flashlight · <kbd>E</kbd> interact · mouse to look
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Shift</kbd> run · <kbd>C</kbd> crouch · <kbd>F</kbd> flashlight · <kbd>Q</kbd> violet bulb · <kbd>E</kbd> interact · <kbd>Esc</kbd> pause
     </div>
-    <p class="hp">Headphones recommended · about 15 minutes · contains jump scares</p>
+    <div class="gallery" id="gallery"></div>
+    <p class="hp" id="statline">Headphones recommended · 2+ hours · contains jump scares · every run is different</p>
   </div>
-  <div id="pause" class="screen" hidden><p>Paused</p><small>click to return</small></div>
-  <div id="end" class="screen" hidden><h2>Day 1.</h2><p>You walked out into the morning. Somewhere behind you, she starts a new count.</p><button id="again">Play again</button></div>
+  <div id="pause" class="screen" hidden>
+    <div class="panel">
+      <div>
+        <h3>Paused</h3>
+        <label for="sens">Mouse sensitivity</label><input id="sens" type="range" min="0.3" max="2.5" step="0.05">
+        <label for="vol">Volume</label><input id="vol" type="range" min="0" max="1.2" step="0.05">
+        <div class="btns"><button id="resume">Resume</button><button id="toTitle">Quit to title</button><button id="quitGame">Quit game</button></div>
+      </div>
+      <div><h3>Her pages · <span id="pagesCount">0 / 7</span></h3><div id="journal"></div></div>
+    </div>
+  </div>
+  <div id="end" class="screen" hidden>
+    <h2 id="endTitle">Day 1.</h2><p id="endSub"></p>
+    <div id="endStats"></div>
+    <div class="row"><button id="again">Play again</button><button id="endTitleBtn">Title</button></div>
+    <div class="gallery" id="endGallery"></div>
+  </div>
+  <div id="crash" hidden><div class="dlg"><div class="bar">Tally</div><div class="body" id="crashMsg">Tally is not responding.</div><div class="btn2"><span>Close the program</span><span>Wait</span></div></div></div>
 </div>
 <script type="module" src="/src/main.ts"></script>
 </body>
